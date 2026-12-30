@@ -3,7 +3,7 @@
 ## はじめに
 Hitoshi Togasaki様が開発されている[日本語IM「Karukan」](https://github.com/togatoga/karukan)は、とても素晴らしい日本語入力環境です。 使っているうちに「個人的にこういう機能があったらもっと嬉しいな」と思い、ChatGPTとやり取りしながら少しずつ機能を追加してもらいました。
 
-ただ、あれこれいじりすぎてエンバグしたり修正したりを繰り返した結果、気づけば細かいバージョンがどんどん上がって ynpatch-v16 になってしまいました。あくまで私家改造版のため無保証、なにもかも自己責任で作成中です。
+ただ、あれこれいじりすぎてエンバグしたり修正したりを繰り返した結果、気づけば細かいバージョンがどんどん上がって ynpatch-v16 になってしまいました。あくまで私家改造版のため無保証、なにもかも自己責任でお試しください。
 
 現在のカスタム版（ynpatch-v16）は、もともとのローカルAIによる日本語変換の賢さと、利用者自身が変換方法を細かく制御できる操作性を組み合わせた日本語入力システムになっています。特に 「部分変換」 と 「変換候補の抑制」 に特徴があります。
 
@@ -36,8 +36,10 @@ karukan-main ディレクトリでパッチを当ててからコンパイルし�
 config.toml にて設定が可能です。
 
 ### macOSでの設定ファイル、辞書ファイルのディレクトリ
-`~/Library/Application Support/com.karukan.karukan-im/`
 
+- 設定ファイル、メイン辞書
+`~/Library/Application Support/com.karukan.karukan-im/`
+- ユーザー辞書
 `~/Library/Application Support/com.karukan.karukan-im/user_dicts/`
 
 
