@@ -38,6 +38,6 @@ config.toml にて設定が可能です。
 ### macOSでの設定ファイル、辞書ファイルのディレクトリ
 `~/Library/Application Support/com.karukan.karukan-im/`
 
-`~/Library/Application Support/com.karukan.karukan-im/dicts/`
+`~/Library/Application Support/com.karukan.karukan-im/user_dicts/`
 
 
