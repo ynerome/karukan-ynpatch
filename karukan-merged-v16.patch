@@ -1,0 +1,3158 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 63875dd13c1deeaeec5acee676ddd69818cb1f88..fb5fe99d0ba11c56c333d2dacea200e7482fd28a 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -101,7 +101,7 @@ cargo clippy --workspace  # Lint all crates
+ ### karukan-engine (`karukan-engine/src/`)
+ 
+ - `lib.rs` — Library entry point and re-exports; `VERSION`, the build's version
+-- `build.rs` (crate root) — stamps `KARUKAN_VERSION`: the env var as is if set (packagers), else the workspace version plus the HEAD commit (`0.1.0+g1396bb2`) inside this repository's checkout, else the workspace version alone
++- `build.rs` (crate root) — stamps `KARUKAN_VERSION` as the workspace or packager base version followed by ` ynpatch-v<number>` (e.g. `0.1.0 ynpatch-v16`), with the number from `karukan-engine/CUSTOM_VERSION`; stamps Git commit separately for diagnostics
+ - `romaji/` — Romaji-to-hiragana conversion
+   - `trie.rs` — Trie data structure
+   - `rules.rs` — 200+ conversion rule
+@@ -218,7 +218,7 @@ The engine-internal `InputMode::Alphabet` (entered via Shift+letter on Linux/fci
+ - The width rules describe kana input and stop at its edge (`width_for`): in Alphabet and Emoji mode nothing is converted, so `Hello, world.` typed with Shift stays ASCII and a `:smile` query stays typeable. Which is why the shipped defaults can be `kana_symbol`/`ascii_symbol` = `full`: kana input comes out full-width as it does in every Japanese IME, instead of the accident it used to be, where a symbol was full-width iff the rule table happened to carry it (`？！` full, `(` `@` `:` half). `digit` ships `half`: nothing here remembers the width last picked, so a full-width default would be one the user cannot take back. Letters have no setting at all — in kana input a latin char is either an unfired keystroke (the `d` in 「わせだd」, which a full-width rule would render 「わせだｄ」) or a dictionary surface, so `Group::Alphabet` exists only to give letters a half/full pair for the rewriter's variants and always resolves to `AsIs`
+ - The width applies in two places, split by who produced the text. **Typed text settles as it is typed**: `evaluate_run` gives a character its configured width the moment it stops being a live keystroke (the converter carries the rules, `RomajiConverter::with_rules`), so each character keeps the width in force when it was typed — `（` then Shift+A leaves 「（A」, where deciding by the current mode would have reverted the paren the moment direct input started. Live keystrokes are untouched, and so is direct input (alphabet/emoji), which is what keeps `Hello, world.` ASCII. **The model's answers settle on the way in** (`settle_text`, from `live_text` and `settle_candidates`). That half is not optional — the model is prompted with NFKC and answers in half-width whatever was typed, so a width applied only while typing would be undone by the next conversion. It is also the *only* text settled that way: the model's width is an artifact, while every other source carries a width someone chose, so the dictionaries, learning, the rewriter's variants and the kana fallbacks are left alone. Folding them would rewrite authored spellings — the system dictionary has `Yahoo!`, `P!NK`, `Ya-foo`. Nothing settles on the way *out*: a candidate the user picked is already the width they chose, and a second pass would fold `＜＞１２３４` back to `＜＞1234` on commit. Candidate lists settle at construction rather than at display because the stored list is what Ctrl+digit indexes and what commit reads; folding creates duplicates (with `digit = "full"` both `1` and the rewriter's `１` come out `１`) and only the first survives. The rewriter's whole-candidate width pair (`。` → `｡` `[半]記号`, `<>1234` → `＜＞１２３４` and `<>1234`) is the per-instance escape hatch from the setting. User-facing doc: `docs/symbols.md`
+ - Date/time conversion is a rewriter with config: `[date]` in config.toml lists phrases (きょう/あした/いま — `reading`, `offset_days`, optional `formats`) whose format strings render at conversion time. `phrases` is an array, so a user config writing it replaces the shipped list wholesale (`merge_toml` merges tables but replaces arrays — extend by copying default.toml's list, drop a phrase by omitting it; the first entry wins on a duplicated reading). Tokens are zero-padded (`{YEAR}/{MONTH}/{DATE}` → `2026/09/06`); `:bare` unpads (`9月`), `:kanji` renders kanji numerals — the year digit-by-digit (`二〇二六`), the rest read-style (`十六`), era year 1 as `元`. A format with an unknown token, or `{ERA}` before 明治, is skipped rather than shown broken; a phrase without its own `formats` shares the `[date]` list, so the shipped date phrases are one line each. `DateRewriter` is the only rewriter carrying config and the only clock-reading one — rendering lives in `candidates_at(reading, now)` so tests pin the clock — which is why it sits beside the chain (`Converters::date`, built in `with_config`) instead of in it: its candidates keep their own `CandidateSource::Date` (📅, no cycle stop — they head the Ctrl+R rewriter view and sit above the width variants in the mixed tail), and that source is what marks them non-learnable (`is_learnable`, checked at both commit paths). A committed date is never recorded: recorded once, yesterday's date would head every later きょう conversion at learning priority. User-facing doc: `docs/date.md`
+-- Version: the root `Cargo.toml`'s `[workspace.package] version` is the only one; every crate inherits it, the fcitx5 CMake parses it into `project()` and the generated addon conf (`Version=`, what fcitx5-diagnose shows), and the macOS Makefile writes it into the bundle's `CFBundleShortVersionString`. The build itself is named by `karukan_engine::VERSION` (see `build.rs`), which reaches the user as the ばーじょん candidate (`CandidateSource::Version`, non-learnable like the dates, since a recorded version would outlive the next upgrade), the init log line, `--version` on every binary, and `engine_version` in the JSON-RPC `init` result (optional on the Swift side, so protocol_version stays)
++- Version: the root `Cargo.toml`'s `[workspace.package] version` is the upstream version, inherited by every crate, used by fcitx5 CMake `project()`, and written into the macOS bundle's `CFBundleShortVersionString`. For every new custom patch release, increment the integer in `karukan-engine/CUSTOM_VERSION` and include the change in both incremental and merged patches. CMake appends it to the addon conf `Version=` for fcitx5-diagnose; the macOS Makefile stamps `CFBundleVersion` and `KarukanCustomVersion`, and the custom pkg uses receipt version 1.<custom number>. The build itself is named by `karukan_engine::VERSION` (see `build.rs`), using the stable `0.1.0 ynpatch-v16` format regardless of Git checkout presence, which reaches the user as the ばーじょん candidate (`CandidateSource::Version`, non-learnable like the dates, since a recorded version would outlive the next upgrade), the init log line, `--version` on every binary, and `engine_version` in the JSON-RPC `init` result (optional on the Swift side, so protocol_version stays)
+ - Commands: settings switched by typing their name instead of a key chord, so no chord is taken from the application (a terminal pastes with Ctrl+Shift+V). Converting the setting's reading (`command.rs`, `Command::for_reading`: でばっぐもーど / でばっくもーど → verbose) inserts a 【…をオン】/【…をオフ】 candidate second in the mixed list, after the plain conversion so writing the word itself is unchanged (inserted in `to_conversion_candidate_list`, so a list rebuilt in place by Ctrl+Backspace keeps it). Its source is `CandidateSource::Command`, non-learnable and without a filter-cycle stop; committing it — Enter or Ctrl+digit (`run_selected_command`, checked first in both commit paths) — flips the setting, ends the composition without a commit, and reports the new state on the aux line inside an empty candidate list rather than a hidden one, since the macOS panel is what draws the aux line. The frontends' focus-out commit (`commit()`) types nothing for a selected command and leaves the setting as it was, since no confirmation could be seen. In the Conversion state Ctrl+Shift+V is consumed like every other unbound chord
+ - Data files (system dictionary `dict.bin`, user dictionaries `user_dicts/`, learning cache `learning.tsv`) live in the data directory: `~/.local/share/karukan-im/` on Linux, `~/Library/Application Support/com.karukan.karukan-im/` on macOS; a prebuilt `dict.tgz` is published on GitHub releases
+ - Learning cache is persisted as TSV (`learning.tsv` in the data directory); saved on deactivate and engine free, not on every commit
+diff --git a/Cargo.toml b/Cargo.toml
+index 7f7121e45036154ffa1d8c54d934c883a7505a9e..8fe7d2456d016c977fe4aefebf6c6eb47583057b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -3,8 +3,8 @@ members = ["karukan-engine", "karukan-cli", "karukan-im/core", "karukan-im/fcitx
+ resolver = "3"
+ 
+ [workspace.package]
+-# The single source of the karukan version: every crate, the fcitx5 addon
+-# (CMake) and the macOS bundle (Makefile) read it from here.
++# Upstream karukan version: every crate, the fcitx5 addon (CMake) and the
++# macOS bundle (Makefile) read it from here. Custom patch: karukan-engine/CUSTOM_VERSION.
+ version = "0.1.0"
+ edition = "2024"
+ rust-version = "1.92"
+diff --git a/README.md b/README.md
+index 5cd33c419d49ca9dc8a35603e6ca8059da4f3752..337c436154b32d6426e0e3f10f50acc21a9ea698 100644
+--- a/README.md
++++ b/README.md
+@@ -49,10 +49,19 @@ IME本体(コアエンジン + 各プラットフォームのフロントエン
+ 「ばーじょん」と入力して変換すると、動いているビルドのバージョンが候補に出ます。不具合を報告するときは、これを確定して貼ってください。
+ 
+ ```
+-ばーじょん → Karukan-0.1.0+g1396bb2
++ばーじょん → Karukan-0.1.0 ynpatch-v16
+ ```
+ 
+-`+g` の後ろはビルド元のコミットです。パッケージで入れた場合は、パッケージ作成者が付けたバージョンが出ます。確定しても学習履歴には記録されません。
++Gitチェックアウト・ソースアーカイブのどちらからビルドしても表示形式は同じです。Gitコミットは診断用の起動ログに別途出力します。パッケージ作成者の `KARUKAN_VERSION` 指定にもカスタム版番号を付加します。確定しても学習履歴には記録されません。
++
++### カスタム版のバージョン管理
++
++カスタム版の番号は `karukan-engine/CUSTOM_VERSION` の1行（整数）で管理します。今後のパッチを作る際は、このファイルを更新して差分・統合パッチに必ず含めます。上流のCargoバージョンは変更しません。
++
++- macOS・Linux共通：「ばーじょん」の変換候補、エンジンの起動ログ、CLIの `--version` にカスタム版番号を表示。
++- macOS：アプリの `CFBundleVersion` を番号（例：16）、`KarukanCustomVersion` を ynpatch-v16 とし、pkgのレシートのバージョンを 1.16 とする。
++- Linux：fcitx5のアドオン設定の `Version` は互換性のため数値表記（例：0.1.0.16）とする。
++- 更新後に再ビルド・再インストールし、IMEを再起動してください。
+ 
+ ## ドキュメント
+ 
+@@ -74,3 +83,26 @@ MIT OR Apache-2.0 のデュアルライセンスで提供しています。
+ - [Apache License 2.0](LICENSE-APACHE)
+ 
+ [karukan-engine/data/](karukan-engine/data/) 配下には [Mozc](https://github.com/google/mozc) から派生したデータを含み、こちらは [BSD 3-Clause License](http://opensource.org/licenses/BSD-3-Clause) のもとで配布されています。各派生ファイルの由来およびMozcの著作権表記は [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) を参照してください。
++
++### 変換候補の文字幅フィルター
++
++`config.toml` の `[conversion]` に以下を設定できます。
++
++```toml
++[conversion]
++exclude_fullwidth_alphanumeric = true # 全角英字・数字を候補から除外
++exclude_halfwidth_katakana = true     # 半角カタカナを候補から除外
++exclude_ff00_fffd = true             # U+FF00〜U+FFFD を含む候補を除外（既定値 true）
++```
++
++`exclude_ff00_fffd = true` は U+FF00〜U+FFFD（両端を含む）を1文字でも含む通常変換候補を除外します。全角英数字・半角カナに加え、全角記号、半角ハングル、U+FFFD（置換文字）なども対象です。既定値は `true` です。項目を省略しても有効になり、`false` を明示した場合は無効になります。個別の2設定は従来どおり有効です。
++
++通常の候補表示・候補選択、ライブ変換、部分変換に適用します。F6〜F10の明示的な文字種変換、直接入力、確定済み文字列は対象外です。候補の学習データや辞書内容は削除しません。変更後は IME サーバーを再起動してください。
++
++
++### 部分変換（v9）
++
++Ctrl+J に加え、ひらがな入力中の Space でもカーソル左側の未確定部分を変換できます。
++カーソルが途中にある場合、または部分確定済みの文字列に続く未確定部分の末尾にある場合に適用します。
++先頭・部分確定なしの末尾では従来の通常変換、候補表示中は候補切替です。
++Tab、Down、Shift+Space の通常の割り当ては変更しません。
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 34200b318e159005ce5d5e03db183cdeecb41ff1..a74d53da20fe80d2c39dcc89701318941c5b90c4 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -4,6 +4,9 @@
+ 
+ ```toml
+ [conversion]
++exclude_fullwidth_alphanumeric = true # 全角英数字の候補を除外
++exclude_halfwidth_katakana = true     # 半角カナ等の候補を除外
++exclude_ff00_fffd = true             # U+FF00〜U+FFFD を含む候補を除外（既定で有効）
+ live_conversion = true          # ライブ変換を起動時に有効化（Ctrl+Shift+L で実行中も切替。既定ON）
+ chunk_chars = 30                # 一度にAI変換する Chunk の最大文字数（[Chunk](chunking.md) 参照）
+ chunk_symbols = 1               # Chunk に残せる記号（、。！？など）の数
+@@ -36,7 +39,7 @@ space = "half"                 # かな入力中のスペースキーが入力
+ 
+ [width]                        # かな入力中の出力幅（"half" / "full"）
+ kana_symbol = "full"             # 。、「」・
+-ascii_symbol = "full"          # ?! ,. (){}[] @ : ~ ほかの記号
++ascii_symbol = "half"          # ?! ,. (){}[] @ : ~ ほかの記号
+ digit = "half"                 # 0-9
+ 
+ [date]                         # 日付・時刻の変換（[日付・時刻](date.md) 参照）
+@@ -50,6 +53,15 @@ phrases = [                    # フレーズ一覧（書くと既定一覧ご
+ > [!NOTE]
+ > 上記は主要な設定項目の抜粋です。全項目の正確な既定値と説明は [`config/default.toml`](../karukan-im/core/config/default.toml) を参照してください（各設定行に日本語コメント付き）。
+ 
++## U+FF00〜U+FFFD の変換候補抑制
++
++`[conversion]` に `exclude_ff00_fffd = true` を指定すると、U+FF00〜U+FFFD（境界を含む）の文字が1文字でもある通常の変換候補を除外します。
++全角の記号・英数字・半角カナ・半角ハングル・置換文字などを対象とし、通常のひらがな・カタカナ、漢字、U+3000〜U+303F の日本語記号はこの設定では除外しません。
++
++辞書・学習・予測・AI・記号変換の各候補とライブ変換・部分変換に適用します。幅変換後に範囲外の文字になった通常のモデル候補は除外されません。ライブ変換や部分変換の暫定候補では幅変換前の文字列も確認します。F6〜F10等の明示的な文字種変換、直接入力および確定済み文字列は対象外です。
++既定値は `true`。設定項目が存在しない場合も有効になります。既存の設定で `false` を明示している場合は、その指定を優先します。他の2つの候補フィルターとは独立して設定できます。
++変更後はIMEを再起動してください。
++
+ ## モデルの定義（[models]）
+ 
+ 変換モデルは `[models]` テーブルで定義し、`model` / `light_model` はそのキーを参照します。値は 2 通りです。
+diff --git a/karukan-engine/CUSTOM_VERSION b/karukan-engine/CUSTOM_VERSION
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6a7d89c68e0ca66e96a9a51892cc33db66fb8a3
+--- /dev/null
++++ b/karukan-engine/CUSTOM_VERSION
+@@ -0,0 +1 @@
++16
+diff --git a/karukan-engine/build.rs b/karukan-engine/build.rs
+index ef71f817654dbf4eac8cdcfcae85c935d3cd2519..79790114b4053a218f1473fd48897f06ab1e9aeb 100644
+--- a/karukan-engine/build.rs
++++ b/karukan-engine/build.rs
+@@ -1,32 +1,40 @@
+-//! Stamps the build with the commit it came from, as `KARUKAN_VERSION`
+-//! (read by `karukan_engine::VERSION`).
+-//!
+-//! - `KARUKAN_VERSION` set in the environment wins as is, so a packager
+-//!   building from a tarball can name the version it packaged.
+-//! - Otherwise, inside this repository's own checkout, the Cargo version
+-//!   gets the commit as build metadata: `0.1.0+g1396bb2`.
+-//! - Anywhere else (a tarball, or a checkout of some other repository that
+-//!   vendors this crate) it is the Cargo version alone.
+-//!
+-//! Uncommitted changes are not marked: this script reruns only when HEAD
+-//! moves, so a dirty flag would describe the tree at some earlier build.
++//! Stamps the human-readable build version, e.g. `0.1.0 ynpatch-v16`.
++//! The patch number comes from CUSTOM_VERSION. KARUKAN_VERSION may override
++//! the base version for packagers; the custom patch suffix is always present.
++//! The git commit, when available, is stamped separately for diagnostic logs.
++//! Uncommitted changes are not marked.
+ 
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+ fn main() {
+     println!("cargo:rerun-if-env-changed=KARUKAN_VERSION");
+-    let version = match std::env::var("KARUKAN_VERSION") {
++    println!("cargo:rerun-if-changed=CUSTOM_VERSION");
++    let custom = include_str!("CUSTOM_VERSION").trim();
++    assert!(
++        !custom.is_empty()
++            && !custom.starts_with('0')
++            && custom.bytes().all(|c| c.is_ascii_digit()),
++        "CUSTOM_VERSION must contain a positive decimal integer"
++    );
++    let base = match std::env::var("KARUKAN_VERSION") {
+         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
+-        _ => {
+-            let pkg = std::env::var("CARGO_PKG_VERSION").expect("set by cargo");
+-            match commit() {
+-                Some(sha) => format!("{pkg}+g{sha}"),
+-                None => pkg,
+-            }
++        _ => std::env::var("CARGO_PKG_VERSION").expect("set by cargo"),
++    };
++    // If a packager supplies an already stamped version, replace the old
++    // trailing patch suffix rather than displaying two patch numbers.
++    let base = if let Some((prefix, old)) = base.rsplit_once(" ynpatch-v") {
++        if !prefix.trim().is_empty() && !old.is_empty() && old.bytes().all(|c| c.is_ascii_digit()) {
++            prefix.trim_end()
++        } else {
++            base.as_str()
+         }
++    } else {
++        base.as_str()
+     };
+-    println!("cargo:rustc-env=KARUKAN_VERSION={version}");
++    println!("cargo:rustc-env=KARUKAN_VERSION={base} ynpatch-v{custom}");
++    println!("cargo:rustc-env=KARUKAN_CUSTOM_VERSION={custom}");
++    println!("cargo:rustc-env=KARUKAN_GIT_COMMIT={}", commit().unwrap_or_default());
+ }
+ 
+ fn git(dir: &Path, args: &[&str]) -> Option<String> {
+diff --git a/karukan-engine/src/kanji/backend.rs b/karukan-engine/src/kanji/backend.rs
+index b2c58c523cca78185364651df6e1db328be29ced..902156b95faae4f0301ff7cb3257742b29c912d4 100644
+--- a/karukan-engine/src/kanji/backend.rs
++++ b/karukan-engine/src/kanji/backend.rs
+@@ -75,8 +75,12 @@ impl KanaKanjiConverter {
+     /// Load the model at `source`. `name` is what the UI shows for it: the
+     /// `[models]` key, for a configured model.
+     pub fn from_source(source: &ModelSource, name: &str) -> Result<Self> {
++        Self::from_source_with_gpu_layers(source, name, 0)
++    }
++
++    pub fn from_source_with_gpu_layers(source: &ModelSource, name: &str, gpu_layers: u32) -> Result<Self> {
+         let (gguf, tokenizer) = source.resolve()?;
+-        let model = LlamaCppModel::from_file(&gguf, &tokenizer)?;
++        let model = LlamaCppModel::from_file_with_gpu_layers(&gguf, &tokenizer, 256, gpu_layers)?;
+         Ok(KanaKanjiConverter {
+             model,
+             display_name: name.to_string(),
+diff --git a/karukan-engine/src/kanji/llamacpp.rs b/karukan-engine/src/kanji/llamacpp.rs
+index 2837ccf0fd65f1d999d68b1ad3a7b91cc51695a9..cbf3ec05fa33af8b184ee03db041d1fd4014ae1e 100644
+--- a/karukan-engine/src/kanji/llamacpp.rs
++++ b/karukan-engine/src/kanji/llamacpp.rs
+@@ -219,7 +219,7 @@ pub struct LlamaCppModel {
+ }
+ 
+ /// Loaded models by their (model, tokenizer) paths.
+-type ModelCache = HashMap<(String, String), Arc<LoadedModel>>;
++type ModelCache = HashMap<(String, String, u32), Arc<LoadedModel>>;
+ 
+ /// Process-global cache of loaded GGUF models, keyed by their
+ /// (model, tokenizer) paths.
+@@ -254,10 +254,18 @@ impl LlamaCppModel {
+         path: P,
+         tokenizer_json: T,
+         n_ctx: u32,
++    ) -> Result<Self> {
++        Self::from_file_with_gpu_layers(path, tokenizer_json, n_ctx, 0)
++    }
++
++    /// Experimental GPU offload; zero preserves the CPU-only device list.
++    pub fn from_file_with_gpu_layers<P: AsRef<Path>, T: AsRef<Path>>(
++        path: P, tokenizer_json: T, n_ctx: u32, gpu_layers: u32,
+     ) -> Result<Self> {
+         let cache_key = (
+             path.as_ref().to_string_lossy().to_string(),
+             tokenizer_json.as_ref().to_string_lossy().to_string(),
++            gpu_layers,
+         );
+ 
+         // Cache hit: reuse what is already loaded.
+@@ -266,7 +274,7 @@ impl LlamaCppModel {
+             return Ok(Self::wrap(shared, n_ctx));
+         }
+ 
+-        let loaded = Arc::new(Self::load(path, tokenizer_json)?);
++        let loaded = Arc::new(Self::load(path, tokenizer_json, gpu_layers)?);
+         // Two engines can be loading the same model at once. Whichever gets
+         // here first is the copy everyone shares; the other is dropped.
+         let shared = cache
+@@ -285,7 +293,7 @@ impl LlamaCppModel {
+         path: P,
+         tokenizer_json: T,
+     ) -> Result<Self> {
+-        Ok(Self::wrap(Arc::new(Self::load(path, tokenizer_json)?), 256))
++        Ok(Self::wrap(Arc::new(Self::load(path, tokenizer_json, 0)?), 256))
+     }
+ 
+     fn wrap(shared: Arc<LoadedModel>, n_ctx: u32) -> Self {
+@@ -297,7 +305,7 @@ impl LlamaCppModel {
+     }
+ 
+     /// Read the GGUF and its external tokenizer from disk.
+-    fn load<P: AsRef<Path>, T: AsRef<Path>>(path: P, tokenizer_json: T) -> Result<LoadedModel> {
++    fn load<P: AsRef<Path>, T: AsRef<Path>>(path: P, tokenizer_json: T, gpu_layers: u32) -> Result<LoadedModel> {
+         ensure_model_file_exists(path.as_ref())?;
+         let backend = get_backend()?;
+ 
+@@ -311,10 +319,13 @@ impl LlamaCppModel {
+         // leaves the CPU backend alone. (The models are small enough that
+         // the CPU wins anyway: fully offloaded to Metal, jinen-v2-xsmall
+         // converts in 12 ms against 7 ms.)
+-        let model_params = LlamaModelParams::default()
+-            .with_n_gpu_layers(0)
+-            .with_devices(&[])
+-            .map_err(|e| KanjiError::ModelLoad(e.into()))?;
++        let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
++        let model_params = if gpu_layers == 0 {
++            model_params.with_devices(&[])
++                .map_err(|e| KanjiError::ModelLoad(e.into()))?
++        } else {
++            model_params
++        };
+ 
+         let model = LlamaModel::load_from_file(backend, path.as_ref(), &model_params)
+             .map_err(|e| KanjiError::ModelLoad(e.into()))?;
+diff --git a/karukan-engine/src/lib.rs b/karukan-engine/src/lib.rs
+index ea0a069932a9ac13d64f6fec2490ef502c9b664c..ab44822f6c58baa8ee36f56c1bfca8b71577aded 100644
+--- a/karukan-engine/src/lib.rs
++++ b/karukan-engine/src/lib.rs
+@@ -6,11 +6,16 @@ pub mod rewriter;
+ pub mod romaji;
+ pub mod width;
+ 
+-/// The karukan version this build came from: the workspace version plus
+-/// the commit (`0.1.0+g1396bb2`), or whatever a packager set in
+-/// `KARUKAN_VERSION`. Stamped by `build.rs`.
++/// The running build's upstream/packager version and ynpatch suffix.
++/// Stamped by `build.rs`, independent of the presence of a Git checkout.
+ pub const VERSION: &str = env!("KARUKAN_VERSION");
+ 
++/// Custom patch number, independent of the upstream Cargo version.
++pub const CUSTOM_VERSION: &str = env!("KARUKAN_CUSTOM_VERSION");
++
++/// Git commit for diagnostic logs; empty for a source archive.
++pub const GIT_COMMIT: &str = env!("KARUKAN_GIT_COMMIT");
++
+ pub use dict::{Candidate as DictCandidate, DictEntry, Dictionary, LookupResult, PredictiveMatch};
+ pub use kana::{
+     contains_kana, hiragana_to_katakana, is_pure_full_katakana, is_pure_hiragana,
+diff --git a/karukan-im/core/config/default.toml b/karukan-im/core/config/default.toml
+index 0a49bf1dde24bc0a289556f7280cf46dad4c328b..21556820e0758c7436a0161a854f842373be783a 100644
+--- a/karukan-im/core/config/default.toml
++++ b/karukan-im/core/config/default.toml
+@@ -2,6 +2,13 @@
+ # このファイルは ~/.config/karukan-im/config.toml にコピーして使用してください
+ 
+ [conversion]
++# 全角英字・数字を変換候補から除外
++exclude_fullwidth_alphanumeric = true
++# 半角カタカナを変換候補から除外
++exclude_halfwidth_katakana = true
++# U+FF00〜U+FFFD を1文字でも含む通常の変換候補を除外（F6〜F10・直接入力は対象外）
++# 既定で有効。無効にする場合は false を明示してください。
++exclude_ff00_fffd = true
+ # 変換ストラテジー: adaptive（動的切替）, light（軽量モデルのみ）, main（メインモデルのみ）
+ strategy = "adaptive"
+ # 変換候補数（Space押下時）
+@@ -55,9 +62,14 @@ model = "jinen-v2-small-q8"
+ light_model = "jinen-v2-xsmall-q8"
+ # 推論スレッド数（0 = 全コア使用）
+ n_threads = 4
++# 実験的Metal推論（Apple Siliconのみ）。0=CPU、999=全層オフロード要求
++gpu_layers = 0
++# GPUモデル読み込みエラー時にCPUで再試行
++gpu_fallback = true
+ # 起動時にライブ変換を有効にする（Ctrl+Shift+L で実行中も切替可能）
+ live_conversion = true
+-# ユーザー辞書: ~/.local/share/karukan-im/user_dicts/ に辞書ファイルを配置（Mozc TSV or KRKN binary）
++# ユーザー辞書: Linuxは ~/.local/share/karukan-im/user_dicts/、macOSは
++# ~/Library/Application Support/com.karukan.karukan-im/user_dicts/（Mozc TSV or KRKN binary）
+ 
+ # 変換モデル。model / light_model はここのキーを参照する。値は 2 通り:
+ #   ローカルの GGUF: パスの文字列（tokenizer.json を同じディレクトリに置く）
+@@ -117,8 +129,8 @@ space = "half"
+ # 字形（ｱｲｳ｡）しかない。そのため他の記号と分けている
+ kana_symbol = "full"
+ # 対象: ?! ,. (){}[] <>=+-/* "' :; ~ #%&@$^_|`\ とその全角形
+-# 既定の全角で「（あ）」「あ？」「あ＠b」になる
+-ascii_symbol = "full"
++# 既定は半角。全角にすると「（あ）」「あ？」「あ＠b」になる
++ascii_symbol = "half"
+ # 対象: 0-9
+ # 全角にすると「へや１２３」になる。既定が半角なのは、確定するたびに選んだ幅を
+ # 覚える仕組みがなく、全角固定にすると取り消しがきかないから
+diff --git a/karukan-im/core/src/bin/karukan-imserver.rs b/karukan-im/core/src/bin/karukan-imserver.rs
+index ee423f6228188c4d13425157d8e4e8a389a0fe0c..ba9ff5c4df80b810ef95dc8e4718f79c19abcc7b 100644
+--- a/karukan-im/core/src/bin/karukan-imserver.rs
++++ b/karukan-im/core/src/bin/karukan-imserver.rs
+@@ -6,7 +6,7 @@
+ //! frontend should close the child's stdin (or send `save_learning`) before
+ //! terminating it.
+ //!
+-//! `--version` prints the build (`karukan-imserver 0.1.0+g1396bb2`) and
++//! `--version` prints the build (`karukan-imserver 0.1.0 ynpatch-v16`) and
+ //! exits. `--prefetch-models` downloads every conversion model defined in the
+ //! config's `[models]` table into the HuggingFace cache and exits (used by
+ //! `make install` to avoid a multi-minute download on first launch).
+@@ -64,9 +64,10 @@ fn main() {
+     let mut stdout = std::io::stdout().lock();
+ 
+     tracing::info!(
+-        "karukan-imserver {} started (pid={})",
++        "karukan-imserver {} started (pid={}, git_commit={:?})",
+         karukan_engine::VERSION,
+-        std::process::id()
++        std::process::id(),
++        karukan_engine::GIT_COMMIT
+     );
+ 
+     for line in stdin.lines() {
+diff --git a/karukan-im/core/src/config/settings.rs b/karukan-im/core/src/config/settings.rs
+index 8476e43e437fbdea9932ff847546900b5502944d..893788e409ac548a82cd6235ae5c3c1665041789 100644
+--- a/karukan-im/core/src/config/settings.rs
++++ b/karukan-im/core/src/config/settings.rs
+@@ -150,9 +150,18 @@ pub enum StrategyMode {
+     Main,
+ }
+ 
++fn candidate_filter_default() -> bool { true }
++
+ /// Conversion-related settings
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ pub struct ConversionSettings {
++    #[serde(default = "candidate_filter_default")]
++    pub exclude_fullwidth_alphanumeric: bool,
++    #[serde(default = "candidate_filter_default")]
++    pub exclude_halfwidth_katakana: bool,
++    /// Suppress normal conversion candidates containing U+FF00..=U+FFFD.
++    #[serde(default = "candidate_filter_default")]
++    pub exclude_ff00_fffd: bool,
+     /// Conversion strategy mode (adaptive, light, main)
+     pub strategy: StrategyMode,
+     /// Number of candidates to show on Space conversion
+@@ -210,6 +219,12 @@ pub struct ConversionSettings {
+     pub timeout_ms: u64,
+     /// Number of threads for llama.cpp inference (0 = all cores, llama.cpp default)
+     pub n_threads: u32,
++    /// Experimental Metal offload on Apple Silicon (0 = CPU only).
++    #[serde(default)]
++    pub gpu_layers: u32,
++    /// Retry on CPU if GPU model loading returns an error.
++    #[serde(default = "candidate_filter_default")]
++    pub gpu_fallback: bool,
+     /// Enable live conversion at startup (Ctrl+Shift+L still toggles at runtime)
+     pub live_conversion: bool,
+ }
+@@ -272,6 +287,19 @@ fn project_dirs() -> Option<ProjectDirs> {
+     ProjectDirs::from("com", "karukan", "karukan-im")
+ }
+ 
++fn ensure_user_dictionary_file_in(dir: &std::path::Path) -> Result<PathBuf> {
++    use std::io::Write;
++
++    std::fs::create_dir_all(dir)?;
++    let path = dir.join("user_dict.txt");
++    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
++        Ok(mut file) => file.write_all("# 読み(ひらがな)<TAB>単語<TAB>品詞\n".as_bytes())?,
++        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_file() => {}
++        Err(e) => return Err(e.into()),
++    }
++    Ok(path)
++}
++
+ impl Settings {
+     /// Resolve a `[models]` key into a [`ModelSource`].
+     pub fn model_source(&self, key: &str) -> Result<ModelSource> {
+@@ -303,12 +331,21 @@ impl Settings {
+ 
+     /// Get the user dictionary directory path.
+     ///
+-    /// All files in this directory are automatically loaded as user dictionaries.
+-    /// Default: `~/.local/share/karukan-im/user_dicts/`
++    /// User dictionaries are loaded from this directory.
++    /// Linux: `~/.local/share/karukan-im/user_dicts/`
++    /// macOS: `~/Library/Application Support/com.karukan.karukan-im/user_dicts/`
+     pub fn user_dict_dir() -> Option<PathBuf> {
+         Self::data_dir().map(|dir| dir.join("user_dicts"))
+     }
+ 
++    /// Create the fixed editable dictionary if necessary, without replacing any
++    /// existing file. Uses the same directory as the dictionary loader.
++    pub fn ensure_user_dictionary_file() -> Result<PathBuf> {
++        let dir = Self::user_dict_dir()
++            .context("could not determine user dictionary directory")?;
++        ensure_user_dictionary_file_in(&dir)
++    }
++
+     /// Get the learning cache file path.
+     ///
+     /// Default: `~/.local/share/karukan-im/learning.tsv`
+@@ -402,6 +439,49 @@ mod tests {
+     use std::io::Write;
+     use tempfile::NamedTempFile;
+ 
++    #[test]
++    fn test_gpu_settings() {
++        let defaults = Settings::default();
++        assert_eq!(defaults.conversion.gpu_layers, 0);
++        assert!(defaults.conversion.gpu_fallback);
++        let custom = parse_with_defaults("[conversion]\ngpu_layers = 999\ngpu_fallback = false").unwrap();
++        assert_eq!(custom.conversion.gpu_layers, 999);
++        assert!(!custom.conversion.gpu_fallback);
++    }
++
++    #[test]
++    fn test_ff00_fffd_filter_settings() {
++        use crate::core::engine::EngineConfig;
++
++        // The filter is enabled by default, including when an existing
++        // config omits the key. An explicit false still overrides it.
++        let defaults = Settings::default();
++        assert!(defaults.conversion.exclude_ff00_fffd);
++        assert!(EngineConfig::default().exclude_ff00_fffd);
++        assert!(EngineConfig::from_settings(&defaults).exclude_ff00_fffd);
++        let legacy = parse_with_defaults("[conversion]\nexclude_halfwidth_katakana = false").unwrap();
++        assert!(legacy.conversion.exclude_ff00_fffd);
++        assert!(!legacy.conversion.exclude_halfwidth_katakana);
++
++        // Also exercise the serde field default independently of the TOML merge.
++        let mut raw: toml::Value = toml::from_str(DEFAULT_CONFIG_TOML).unwrap();
++        raw.get_mut("conversion").unwrap().as_table_mut().unwrap().remove("exclude_ff00_fffd");
++        let direct: Settings = raw.try_into().unwrap();
++        assert!(direct.conversion.exclude_ff00_fffd);
++
++        for enabled in [true, false] {
++            let settings = parse_with_defaults(&format!(
++                "[conversion]\nexclude_ff00_fffd = {enabled}\nexclude_fullwidth_alphanumeric = false\nexclude_halfwidth_katakana = false"
++            ))
++            .unwrap();
++            assert_eq!(settings.conversion.exclude_ff00_fffd, enabled);
++            let config = EngineConfig::from_settings(&settings);
++            assert_eq!(config.exclude_ff00_fffd, enabled);
++            assert!(!config.exclude_fullwidth_alphanumeric);
++            assert!(!config.exclude_halfwidth_katakana);
++        }
++    }
++
+     #[test]
+     fn test_default_settings() {
+         let settings = Settings::default();
+@@ -415,15 +495,14 @@ mod tests {
+ 
+     #[test]
+     fn test_default_symbol_and_width_settings() {
+-        // Shipped defaults: the Japanese symbols, and kana input that comes
+-        // out full-width apart from digits.
++        // Shipped defaults: full-width Japanese symbols, half-width ASCII and digits.
+         let settings = Settings::default();
+         assert_eq!(settings.symbol.punctuation, PunctuationStyle::KutenTouten);
+         assert_eq!(settings.symbol.bracket, BracketStyle::Corner);
+         assert_eq!(settings.symbol.slash, SlashStyle::MiddleDot);
+         assert_eq!(settings.symbol.space, SpaceStyle::Half);
+         assert_eq!(settings.width.kana_symbol, Width::Full);
+-        assert_eq!(settings.width.ascii_symbol, Width::Full);
++        assert_eq!(settings.width.ascii_symbol, Width::Half);
+         assert_eq!(settings.width.digit, Width::Half);
+     }
+ 
+@@ -772,3 +851,34 @@ strategy = "main"
+         assert_eq!(settings.conversion.strategy, StrategyMode::Main);
+     }
+ }
++
++#[cfg(test)]
++mod user_dictionary_edit_tests {
++    use super::*;
++
++    #[test]
++    fn fixed_user_dictionary_is_created_without_touching_other_files() {
++        let tmp = tempfile::tempdir().unwrap();
++        let dir = tmp.path().join("user_dicts");
++        std::fs::create_dir_all(&dir).unwrap();
++        let other = dir.join("aaa.txt");
++        std::fs::write(&other, "other dictionary").unwrap();
++        let path = ensure_user_dictionary_file_in(&dir).unwrap();
++        assert_eq!(path, dir.join("user_dict.txt"));
++        assert!(std::fs::read_to_string(&path).unwrap().starts_with('#'));
++        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other dictionary");
++
++        std::fs::write(&path, "みやこじま\t宮古島\t地名\n").unwrap();
++        assert_eq!(ensure_user_dictionary_file_in(&dir).unwrap(), path);
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), "みやこじま\t宮古島\t地名\n");
++    }
++
++    #[test]
++    fn fixed_user_dictionary_does_not_replace_a_directory() {
++        let tmp = tempfile::tempdir().unwrap();
++        let dir = tmp.path().join("user_dict.txt");
++        std::fs::create_dir(&dir).unwrap();
++        assert!(ensure_user_dictionary_file_in(tmp.path()).is_err());
++        assert!(dir.is_dir());
++    }
++}
+diff --git a/karukan-im/core/src/core/engine/chunk/mod.rs b/karukan-im/core/src/core/engine/chunk/mod.rs
+index 755926fd9af14ddbd1e32fd7964edfb84377acc7..1fdec23ec1fa2effbb65f010dd021264ed860d58 100644
+--- a/karukan-im/core/src/core/engine/chunk/mod.rs
++++ b/karukan-im/core/src/core/engine/chunk/mod.rs
+@@ -55,8 +55,15 @@ impl InputMethodEngine {
+         let groups = self.split_chunks(chars);
+         let mut chunks: Vec<ComposingChunk> = Vec::new();
+         let mut combined = String::new();
++        let mut offset = 0;
+         for reading in groups {
+-            let new = self.convert_new_chunk(reading, base_ctx, &combined);
++            let len = reading.chars().count();
++            let new = if (offset..offset + len).all(|i| self.input_buf.reading_fixed_at(i)) {
++                ComposingChunk { converted: reading.clone(), reading }
++            } else {
++                self.convert_new_chunk(reading, base_ctx, &combined)
++            };
++            offset += len;
+             combined.push_str(&new.converted);
+             chunks.push(new);
+         }
+@@ -101,7 +108,15 @@ impl InputMethodEngine {
+             digits: self.config.chunk_digits,
+             alphabets: self.config.chunk_alphabets,
+         };
+-        group_chunks(chars, limits, &self.chunk_breaks)
++        let mut breaks = self.chunk_breaks.clone();
++        for i in 1..chars.len() {
++            if self.input_buf.reading_fixed_at(i - 1) != self.input_buf.reading_fixed_at(i) {
++                breaks.push(i);
++            }
++        }
++        breaks.sort_unstable();
++        breaks.dedup();
++        group_chunks(chars, limits, &breaks)
+     }
+ 
+     /// Top-1 conversion of `chars` on the same chunk grid live conversion
+@@ -173,7 +188,14 @@ impl InputMethodEngine {
+     fn convert_chunk(&mut self, reading: &str, lctx: &str) -> String {
+         self.run_kana_kanji_conversion(reading, lctx, 1, Budget::Live)
+             .into_iter()
+-            .next()
++            .find(|text| {
++                // A chunk can be displayed/committed as live text or become
++                // the first tentative partial conversion. Filter both its
++                // raw form and its settled display form before selecting it.
++                !self.config.exclude_ff00_fffd
++                    || (!self.excludes_ff00_fffd(text)
++                        && !self.excludes_ff00_fffd(&self.settle_text(text)))
++            })
+             .unwrap_or_else(|| reading.to_string())
+     }
+ 
+@@ -182,12 +204,26 @@ impl InputMethodEngine {
+     /// typed: the settled text stops reconverting and the next keystroke
+     /// starts a fresh chunk.
+     pub(super) fn insert_chunk_break(&mut self) -> EngineResult {
+-        let pos = self.input_buf.reading_cursor();
+-        if pos > 0 && !self.chunk_breaks.contains(&pos) {
+-            self.chunk_breaks.push(pos);
+-            self.chunk_breaks.sort_unstable();
++        self.partial = None;
++        let end = self.input_buf.cursor();
++        let mut start = end;
++        while start > 0 && !self.input_buf.fixed_at(start - 1) {
++            start -= 1;
++        }
++        if start == end {
++            return self.show_manual_conversion();
+         }
+-        self.refresh_input_state()
++        let reading = self.input_buf.settled_range(start, end, &self.converters.romaji);
++        let prefix: String = self.input_buf.display().chars().take(start).collect();
++        let ctx = self.lctx_for(&self.truncate_context_for_api(), &prefix);
++        let surface = self.convert_chunk(&reading, &ctx);
++        self.input_buf.fix_range(start, end, &surface);
++        self.partial = Some(partial::PartialConversion::new(
++            start, self.input_buf.cursor(), reading, ctx, surface,
++        ));
++        self.chunk_breaks.clear();
++        self.chunk_breaks.push(self.input_buf.reading_cursor());
++        self.cycle_partial(false)
+     }
+ 
+     /// Run a buffer edit, shifting the manual chunk boundaries with the text
+diff --git a/karukan-im/core/src/core/engine/conversion.rs b/karukan-im/core/src/core/engine/conversion.rs
+index befb45c17745220e34972c98cb369739742ff189..1169858f2b866408663131d8948fc7ecf6c903ff 100644
+--- a/karukan-im/core/src/core/engine/conversion.rs
++++ b/karukan-im/core/src/core/engine/conversion.rs
+@@ -248,7 +248,7 @@ impl InputMethodEngine {
+                 if exact.len() >= limit {
+                     break;
+                 }
+-                if seen.insert(cand.surface.clone()) {
++                if !self.excludes_ff00_fffd(&cand.surface) && seen.insert(cand.surface.clone()) {
+                     exact.push(AnnotatedCandidate::new(cand.surface.clone(), source));
+                 }
+             }
+@@ -279,7 +279,7 @@ impl InputMethodEngine {
+                     if budget == 0 || exact.len() + predictive.len() >= limit {
+                         break;
+                     }
+-                    if seen.insert(m.candidate.surface.clone()) {
++                    if !self.excludes_ff00_fffd(&m.candidate.surface) && seen.insert(m.candidate.surface.clone()) {
+                         budget -= 1;
+                         predictive.push(
+                             AnnotatedCandidate::new(m.candidate.surface.clone(), source)
+@@ -478,7 +478,7 @@ impl InputMethodEngine {
+                 if candidates.len() >= max {
+                     break;
+                 }
+-                if seen.insert(surface.clone()) {
++                if !self.excludes_ff00_fffd(&surface) && seen.insert(surface.clone()) {
+                     candidates.push(Candidate {
+                         text: surface,
+                         reading: Some(reading.to_string()),
+@@ -504,7 +504,7 @@ impl InputMethodEngine {
+                     continue;
+                 }
+             }
+-            if seen.insert(surface.clone()) {
++            if !self.excludes_ff00_fffd(&surface) && seen.insert(surface.clone()) {
+                 candidates.push(Candidate {
+                     text: surface,
+                     reading: Some(full_reading),
+@@ -573,7 +573,7 @@ impl InputMethodEngine {
+         self.converters.date.rewrite(reading)
+     }
+ 
+-    /// `Karukan-0.1.0+g1396bb2` for ばーじょん, so a bug report can name
++    /// `Karukan-0.1.0 ynpatch-v16` for ばーじょん, so a bug report can name
+     /// the exact build by typing it. None in emoji mode, like the dates.
+     pub(super) fn version_variants(&self, reading: &str) -> Vec<RewriteOutput> {
+         if self.mode.current() == InputMode::Emoji || !VERSION_READINGS.contains(&reading) {
+@@ -620,6 +620,12 @@ impl InputMethodEngine {
+         if key.modifiers.alt_key {
+             return EngineResult::not_consumed();
+         }
++        if key.modifiers.control_key && !key.modifiers.alt_key && !key.modifiers.super_key
++            && matches!(key.keysym, Keysym::KEY_K | Keysym::KEY_K_UPPER)
++            && self.mode.current() != InputMode::Emoji
++        {
++            return self.katakana_once();
++        }
+         if let Some(form) = Transliteration::for_key(key)
+             && self.mode.current() != InputMode::Emoji
+         {
+@@ -755,18 +761,10 @@ impl InputMethodEngine {
+         result
+     }
+ 
+-    /// Insert a chunk break at the caret without leaving the conversion.
+-    /// The span is the last chunk, so breaking narrows what the beam
+-    /// covers; the rebuilt list keeps the active source filter. The
+-    /// intermediate composing render is discarded, so its auto-suggest
+-    /// inference is suppressed.
++    /// Return to composing and convert only the prefix at the caret.
++    /// Do not reopen the candidate list: that would convert the suffix.
+     fn rebreak_conversion(&mut self) -> EngineResult {
+-        let filter = self.state.filter();
+-        self.in_composing(true, |engine| engine.insert_chunk_break());
+-        match filter {
+-            Some(source) => self.start_conversion_with_filter(source),
+-            None => self.start_conversion(LearningLookup::Use),
+-        }
++        self.in_composing(false, |engine| engine.insert_chunk_break())
+     }
+ 
+     /// Drop back to the untouched composition and run `edit` there. Set
+@@ -819,11 +817,35 @@ impl InputMethodEngine {
+         }
+     }
+ 
++    /// Learn intact partial spans and the reconstructed full reading once
++    /// per final commit. Never use a converted surface as a reading key.
++    pub(super) fn record_final_learning(&mut self, reading: &str, text: &str) {
++        if !(0..self.input_buf.char_count()).any(|i| self.input_buf.fixed_at(i)) {
++            self.record_learning(reading, text);
++            return;
++        }
++        let mut pairs = self.input_buf.learned_parts();
++        let displayed = self.input_buf.settled_reading(&self.converters.romaji);
++        if let Some(original) = self.input_buf.original_learning_reading(&self.converters.romaji) {
++            // Predictive candidates can extend the reading. Only map a
++            // candidate reading that actually starts with the buffer reading.
++            if let Some(tail) = reading.strip_prefix(&displayed) {
++                pairs.push((format!("{original}{tail}"), text.to_string()));
++            }
++        }
++        let mut seen = std::collections::HashSet::new();
++        for (key, surface) in pairs {
++            if !key.is_empty() && !surface.is_empty() && seen.insert((key.clone(), surface.clone())) {
++                self.record_learning(&key, &surface);
++            }
++        }
++    }
++
+     /// Record the committed conversion in the learning cache and end the
+     /// composition.
+     pub(super) fn finish_conversion(&mut self, text: &str, reading: &Option<String>) {
+         if let Some(reading) = reading {
+-            self.record_learning(reading, text);
++            self.record_final_learning(reading, text);
+         }
+         self.end_composition();
+     }
+diff --git a/karukan-im/core/src/core/engine/display.rs b/karukan-im/core/src/core/engine/display.rs
+index dca33b4d7564e9af6cbd1472eb22e6dfea1b9752..ea3980bec8f9f5fd19ff32cbef56af56994897fd 100644
+--- a/karukan-im/core/src/core/engine/display.rs
++++ b/karukan-im/core/src/core/engine/display.rs
+@@ -24,7 +24,14 @@ impl InputMethodEngine {
+         // Model output, so it settles here: the prompt is NFKC-normalized
+         // and the answer comes back half-width whatever was typed.
+         let converted: String = self.chunks.iter().map(|c| c.converted.as_str()).collect();
+-        self.settle_text(&converted)
++        let settled = self.settle_text(&converted);
++        // The whole display (including passthrough chunks) must not bypass
++        // the candidate filter. Returning empty preserves the typed reading.
++        if self.excludes_ff00_fffd(&settled) {
++            String::new()
++        } else {
++            settled
++        }
+     }
+ 
+     /// Build a preedit for composing state.
+@@ -52,6 +59,18 @@ impl InputMethodEngine {
+             (self.input_buf.display(), self.input_buf.cursor())
+         };
+         let mut preedit = Preedit::with_text_underlined(&display);
++        if !live_at_end {
++            let mut attributes = Vec::new();
++            let mut start = None;
++            for i in 0..=self.input_buf.char_count() {
++                if i < self.input_buf.char_count() && !self.input_buf.confirmed_at(i) {
++                    start.get_or_insert(i);
++                } else if let Some(begin) = start.take() {
++                    attributes.push(crate::core::preedit::PreeditAttribute::underline(begin, i));
++                }
++            }
++            preedit.set_attributes(attributes);
++        }
+         preedit.set_caret(caret);
+         preedit
+     }
+diff --git a/karukan-im/core/src/core/engine/init.rs b/karukan-im/core/src/core/engine/init.rs
+index e0e695a83ce2358da5235977d216f320fc4db1a1..e889a4e8f9571704a1e506f75192970e168242d6 100644
+--- a/karukan-im/core/src/core/engine/init.rs
++++ b/karukan-im/core/src/core/engine/init.rs
+@@ -16,8 +16,87 @@ use super::*;
+ /// load and merge. Karukan creates one engine per input context; without
+ /// this cache, every new context (window/field switch) re-read and
+ /// re-merged all dictionaries.
+-static USER_DICT_CACHE: std::sync::OnceLock<Option<std::sync::Arc<Dictionary>>> =
+-    std::sync::OnceLock::new();
++type SharedDictionary = std::sync::Arc<Dictionary>;
++// None = not initialized; Some(None) = no dictionaries installed.
++static USER_DICT_CACHE: std::sync::Mutex<Option<Option<SharedDictionary>>> =
++    std::sync::Mutex::new(None);
++
++fn user_dictionary_cache() -> std::sync::MutexGuard<'static, Option<Option<SharedDictionary>>> {
++    USER_DICT_CACHE.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Read all regular files in deterministic order. Missing directory is normal.
++fn user_dictionary_paths(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
++    let entries = match std::fs::read_dir(dir) {
++        Ok(entries) => entries,
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
++        Err(e) => return Err(e.into()),
++    };
++    let mut paths = Vec::new();
++    for entry in entries {
++        let path = entry?.path();
++        if path.is_file() {
++            paths.push(path);
++        }
++    }
++    paths.sort();
++    Ok(paths)
++}
++
++fn load_user_dictionary_files(paths: &[std::path::PathBuf]) -> Result<Option<SharedDictionary>> {
++    let mut dicts = Vec::new();
++    let mut failed = false;
++    for path in paths {
++        // A newly created or cleared editable file may contain only comments.
++        // Do not ask the trie builder to construct an empty dictionary.
++        if path.file_name().is_some_and(|name| name == "user_dict.txt") {
++            if let Ok(text) = std::fs::read_to_string(path) {
++                if text.lines().all(|line| {
++                    let line = line.trim();
++                    line.is_empty() || line.starts_with('#')
++                }) {
++                    continue;
++                }
++            }
++        }
++        match Dictionary::load_auto(path) {
++            Ok(dict) => {
++                debug!("User dictionary loaded from {:?}", path);
++                dicts.push(dict);
++            }
++            Err(e) => {
++                failed = true;
++                tracing::warn!("Failed to load user dictionary from {:?}: {}", path, e);
++            }
++        }
++    }
++    // An empty directory intentionally clears previous dictionaries. If every
++    // file failed to load, report the failure instead of replacing the cache.
++    if failed && dicts.is_empty() {
++        anyhow::bail!("no user dictionary file could be loaded");
++    }
++    Ok(Dictionary::merge(dicts)?.map(std::sync::Arc::new))
++}
++
++/// Use only the standard macOS user dictionary directory. Prefer the current
++/// Okinawa dictionary filename if both versions are present there.
++#[cfg(any(target_os = "macos", test))]
++fn macos_user_dictionary_paths(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
++    let mut paths = user_dictionary_paths(dir)?;
++    if paths.iter().any(|path| path.file_name().is_some_and(|name| name == "okinawa_dict.bin")) {
++        paths.retain(|path| !path.file_name().is_some_and(|name| name == "okinawa-dic.bin"));
++    }
++    Ok(paths)
++}
++
++fn load_user_dictionaries() -> Result<Option<SharedDictionary>> {
++    let dir = Settings::user_dict_dir().context("could not determine user dictionary directory")?;
++    #[cfg(target_os = "macos")]
++    let paths = macos_user_dictionary_paths(&dir)?;
++    #[cfg(not(target_os = "macos"))]
++    let paths = user_dictionary_paths(&dir)?;
++    load_user_dictionary_files(&paths)
++}
+ 
+ /// Converters produced by the background model-loading thread, handed to the
+ /// engine through the `model_loading` channel.
+@@ -32,9 +111,21 @@ type NamedSource = (String, ModelSource);
+ 
+ /// Load `source` as the converter shown as `name`, optionally setting the
+ /// thread count.
+-fn create_converter((name, source): &NamedSource, n_threads: u32) -> Result<KanaKanjiConverter> {
+-    let mut converter = KanaKanjiConverter::from_source(source, name)
+-        .with_context(|| format!("failed to load model '{name}'"))?;
++fn create_converter((name, source): &NamedSource, n_threads: u32, gpu_layers: u32, gpu_fallback: bool) -> Result<KanaKanjiConverter> {
++    let layers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
++        gpu_layers
++    } else {
++        0
++    };
++    let started = std::time::Instant::now();
++    let mut converter = match KanaKanjiConverter::from_source_with_gpu_layers(source, name, layers) {
++        Err(e) if layers > 0 && gpu_fallback => {
++            tracing::warn!("GPU model load failed for {name}: {e}; retrying CPU");
++            KanaKanjiConverter::from_source(source, name)
++        }
++        result => result,
++    }.with_context(|| format!("failed to load model '{name}'"))?;
++    tracing::info!("Model {name}: requested GPU layers={layers}, load elapsed={:?}", started.elapsed());
+     if n_threads > 0 {
+         converter.set_n_threads(n_threads);
+     }
+@@ -48,11 +139,13 @@ fn load_converters(
+     main: NamedSource,
+     light: Option<NamedSource>,
+     n_threads: u32,
++    gpu_layers: u32,
++    gpu_fallback: bool,
+ ) -> Result<LoadedConverters> {
+-    let kanji = create_converter(&main, n_threads)?;
++    let kanji = create_converter(&main, n_threads, gpu_layers, gpu_fallback)?;
+     tracing::info!("Main model loaded: {}", kanji.model_display_name());
+ 
+-    let light_kanji = light.and_then(|source| match create_converter(&source, n_threads) {
++    let light_kanji = light.and_then(|source| match create_converter(&source, n_threads, gpu_layers, gpu_fallback) {
+         Ok(converter) => {
+             tracing::info!("Beam model loaded: {}", converter.model_display_name());
+             Some(converter)
+@@ -78,8 +171,9 @@ impl InputMethodEngine {
+     /// has: romaji conversion, dictionaries, learning cache, rewriters.
+     pub fn init_from_settings(&mut self, settings: &Settings) -> Result<()> {
+         tracing::info!(
+-            "Karukan {} init: model={:?}, light_model={:?}, strategy={:?}",
++            "Karukan {} init: git_commit={:?}, model={:?}, light_model={:?}, strategy={:?}",
+             karukan_engine::VERSION,
++            karukan_engine::GIT_COMMIT,
+             settings.conversion.model,
+             settings.conversion.light_model,
+             settings.conversion.strategy,
+@@ -134,13 +228,15 @@ impl InputMethodEngine {
+                 .ok()
+         });
+         let n_threads = conv.n_threads;
++        let gpu_layers = conv.gpu_layers;
++        let gpu_fallback = conv.gpu_fallback;
+ 
+         let (tx, rx) = mpsc::channel();
+         self.model_loading = Some(rx);
+         let spawned = std::thread::Builder::new()
+             .name("karukan-model-load".to_string())
+             .spawn(move || {
+-                match load_converters(main, light, n_threads) {
++                match load_converters(main, light, n_threads, gpu_layers, gpu_fallback) {
+                     // A dead receiver just means the engine was dropped.
+                     Ok(loaded) => drop(tx.send(loaded)),
+                     Err(e) => {
+@@ -249,89 +345,102 @@ impl InputMethodEngine {
+         self.learning = Some(cache);
+     }
+ 
+-    /// Initialize user dictionaries by scanning the user dictionary directory.
+-    ///
+-    /// All files in the directory are loaded with `Dictionary::load_auto()`
+-    /// (auto-detects KRKN binary or Mozc TSV). Files are loaded in sorted
+-    /// order; earlier files have higher priority after merging.
+-    ///
+-    /// Default directory: `~/.local/share/karukan-im/user_dicts/`
++    /// Initialize user dictionaries from the shared process-level cache.
+     pub fn init_user_dictionaries(&mut self) {
+         if self.dicts.user.is_some() {
+             return;
+         }
+-
+-        if let Some(cached) = USER_DICT_CACHE.get() {
+-            debug!("User dictionaries resolved from process-level cache (no reload)");
+-            self.dicts.user = cached.clone();
+-            return;
+-        }
+-
+-        let Some(dir) = Settings::user_dict_dir() else {
+-            debug!("Could not determine user dictionary directory");
+-            return;
+-        };
+-
+-        if !dir.exists() {
+-            debug!(
+-                "User dictionary directory {:?} does not exist, skipping",
+-                dir
+-            );
+-            return;
+-        }
+-
+-        let Ok(entries) = std::fs::read_dir(&dir) else {
+-            debug!("Failed to read user dictionary directory {:?}", dir);
+-            return;
+-        };
+-        let mut paths: Vec<std::path::PathBuf> = entries
+-            .filter_map(|e| e.ok())
+-            .map(|e| e.path())
+-            .filter(|p| p.is_file())
+-            .collect();
+-
+-        if paths.is_empty() {
+-            debug!("No files in user dictionary directory {:?}", dir);
+-            return;
+-        }
+-
+-        // Sort for deterministic load order (alphabetical)
+-        paths.sort();
+-
+-        let mut dicts = Vec::new();
+-        for path in &paths {
+-            match Dictionary::load_auto(path) {
+-                Ok(dict) => {
+-                    debug!("User dictionary loaded from {:?}", path);
+-                    dicts.push(dict);
+-                }
++        let mut cache = user_dictionary_cache();
++        if cache.is_none() {
++            match load_user_dictionaries() {
++                Ok(dict) => *cache = Some(dict),
+                 Err(e) => {
+-                    debug!("Failed to load user dictionary from {:?}: {}", path, e);
++                    tracing::warn!("User dictionary initialization failed: {e:#}");
++                    return;
+                 }
+             }
+         }
++        self.dicts.user = cache.as_ref().and_then(|dict| dict.clone());
++    }
+ 
+-        if dicts.is_empty() {
+-            return;
+-        }
++    /// Reload the shared dictionary snapshot. Existing engines adopt the new
++    /// snapshot at the next composition boundary, without restarting models
++    /// or discarding learning. Leave the previous snapshot on error.
++    pub fn reload_cached_user_dictionaries() -> Result<()> {
++        let mut cache = user_dictionary_cache();
++        *cache = Some(load_user_dictionaries()?);
++        Ok(())
++    }
+ 
+-        match Dictionary::merge(dicts) {
+-            Ok(Some(merged)) => {
+-                debug!(
+-                    "User dictionaries merged successfully ({} files from {:?})",
+-                    paths.len(),
+-                    dir
+-                );
+-                let merged = std::sync::Arc::new(merged);
+-                self.dicts.user = Some(merged.clone());
+-                let _ = USER_DICT_CACHE.set(Some(merged));
+-            }
+-            Ok(None) => {
+-                let _ = USER_DICT_CACHE.set(None);
+-            }
+-            Err(e) => {
+-                debug!("Failed to merge user dictionaries: {}", e);
++    /// Refresh this engine's snapshot only between compositions.
++    pub fn sync_cached_user_dictionaries(&mut self) {
++        if self.state.is_empty() {
++            if let Some(cached) = user_dictionary_cache().as_ref() {
++                self.dicts.user = cached.clone();
+             }
+         }
+     }
+ }
++
++#[cfg(test)]
++mod user_dictionary_reload_tests {
++    use super::*;
++
++    #[test]
++    fn macos_dictionaries_use_standard_directory_without_duplicate_regional_dictionary() {
++        let tmp = tempfile::tempdir().unwrap();
++        let dir = tmp.path().join("standard/user_dicts");
++        let old_dir = tmp.path().join("legacy/user_dicts");
++        std::fs::create_dir_all(&old_dir).unwrap();
++        // A dictionary left in the old installation location is not loaded.
++        std::fs::write(old_dir.join("okinawa_dict.bin"), b"old location").unwrap();
++        assert!(macos_user_dictionary_paths(&dir).unwrap().is_empty());
++
++        std::fs::create_dir_all(&dir).unwrap();
++        let legacy = dir.join("okinawa-dic.bin");
++        let current = dir.join("okinawa_dict.bin");
++        let user = dir.join("user_dict.txt");
++        let other = dir.join("extra.txt");
++
++        std::fs::write(&legacy, b"legacy").unwrap();
++        assert_eq!(macos_user_dictionary_paths(&dir).unwrap(), vec![legacy.clone()]);
++
++        std::fs::write(&current, b"current").unwrap();
++        std::fs::write(&user, b"user dictionary").unwrap();
++        std::fs::write(&other, b"other dictionary").unwrap();
++        let expected = vec![other, current, user];
++        assert_eq!(macos_user_dictionary_paths(&dir).unwrap(), expected);
++        assert!(legacy.is_file()); // no automatic deletion of installed user files
++        std::fs::remove_file(&legacy).unwrap();
++        assert_eq!(macos_user_dictionary_paths(&dir).unwrap(), expected);
++    }
++
++    #[test]
++    fn reload_reads_edited_and_deleted_entries_and_retains_other_files() {
++        let tmp = tempfile::tempdir().unwrap();
++        let user = tmp.path().join("user_dict.txt");
++        let other = tmp.path().join("extra.txt");
++        std::fs::write(&user, "みやこじま\t宮古島\t地名\n").unwrap();
++        std::fs::write(&other, "おきなわ\t沖縄\t地名\n").unwrap();
++        let paths = user_dictionary_paths(tmp.path()).unwrap();
++        let old = load_user_dictionary_files(&paths).unwrap().unwrap();
++        assert!(old.exact_match_search("みやこじま").is_some());
++
++        std::fs::write(&user, "しょうこうかいぎしょ\t商工会議所\t名詞\n").unwrap();
++        let updated = load_user_dictionary_files(&paths).unwrap().unwrap();
++        assert!(updated.exact_match_search("みやこじま").is_none());
++        assert!(updated.exact_match_search("しょうこうかいぎしょ").is_some());
++        assert!(updated.exact_match_search("おきなわ").is_some());
++        // An in-progress context may still hold the old Arc.
++        assert!(old.exact_match_search("みやこじま").is_some());
++
++        std::fs::write(&user, "# empty dictionary\n").unwrap();
++        std::fs::remove_file(&other).unwrap();
++        let paths = user_dictionary_paths(tmp.path()).unwrap();
++        assert!(load_user_dictionary_files(&paths).unwrap().is_none());
++
++        std::fs::remove_file(&user).unwrap();
++        let paths = user_dictionary_paths(tmp.path()).unwrap();
++        assert!(load_user_dictionary_files(&paths).unwrap().is_none());
++    }
++}
+diff --git a/karukan-im/core/src/core/engine/input.rs b/karukan-im/core/src/core/engine/input.rs
+index 934101a2dddc7fbc5cdb0a1d7fbc3cf302db88a7..872fe8386ae656bf8af7c19f32d5c765d3a274e3 100644
+--- a/karukan-im/core/src/core/engine/input.rs
++++ b/karukan-im/core/src/core/engine/input.rs
+@@ -14,8 +14,34 @@ fn append_candidates_dedup(target: &mut Vec<Candidate>, source: Vec<Candidate>)
+ }
+ 
+ impl InputMethodEngine {
++    pub(super) fn show_manual_conversion(&mut self) -> EngineResult {
++        self.live.shown = false;
++        self.chunks.clear();
++        self.shown_suggestions = CandidateList::default();
++        let preedit = self.set_composing_state();
++        EngineResult::consumed()
++            .with_action(EngineAction::UpdatePreedit(preedit))
++            .with_action(EngineAction::HideCandidates)
++            .with_action(EngineAction::UpdateAuxText(self.format_aux_composing()))
++    }
++
++    pub(super) fn katakana_once(&mut self) -> EngineResult {
++        let reading = self.input_buf.settled_reading(&self.converters.romaji);
++        let text = karukan_engine::hiragana_to_katakana(
++            &karukan_engine::kana::half_width_katakana_to_full(&reading));
++        self.input_buf.fix_range(0, self.input_buf.char_count(), &text);
++        self.mode.exit_temporary();
++        self.chunk_breaks.clear();
++        self.show_manual_conversion()
++    }
++
+     /// Refresh the input state: rebuild preedit and run auto-suggest for candidates.
+     pub(super) fn refresh_input_state(&mut self) -> EngineResult {
++        // A manually converted prefix stays untouched until explicit conversion.
++        // Do not run whole-buffer auto-suggest on subsequent typing or deletion.
++        if (0..self.input_buf.char_count()).any(|i| self.input_buf.fixed_at(i)) {
++            return self.show_manual_conversion();
++        }
+         let full_reading = self.input_buf.reading();
+ 
+         // Alphabet mode with active live conversion but no kana left to convert:
+@@ -220,6 +246,15 @@ impl InputMethodEngine {
+ 
+     /// Process key in hiragana input state
+     pub(super) fn process_key_composing(&mut self, key: &KeyEvent) -> EngineResult {
++        if let Some(result) = self.partial_key(key) {
++            return result;
++        }
++        if key.modifiers.control_key && !key.modifiers.alt_key && !key.modifiers.super_key
++            && matches!(key.keysym, Keysym::KEY_K | Keysym::KEY_K_UPPER)
++            && self.mode.current() != InputMode::Emoji
++        {
++            return self.katakana_once();
++        }
+         if let Some(form) = Transliteration::for_key(key)
+             && self.mode.current() != InputMode::Emoji
+         {
+@@ -229,7 +264,7 @@ impl InputMethodEngine {
+         // Handle Ctrl+key shortcuts
+         if key.modifiers.control_key {
+             match key.keysym {
+-                // Ctrl+J: start a new live-conversion chunk at the caret
++                // Ctrl+J: convert only the unfixed text left of the caret
+                 Keysym::KEY_J | Keysym::KEY_J_UPPER => return self.insert_chunk_break(),
+                 // Ctrl+M: commit, like Enter (mozc's MS-IME keymap binds it
+                 // the same way). Unbound it would leak to the application,
+@@ -284,6 +319,17 @@ impl InputMethodEngine {
+             // can escape stale or unwanted learned entries (mozc binds Tab to a
+             // different conversion path — PredictAndConvert — in the same spirit).
+             Keysym::TAB => self.start_conversion(LearningLookup::Skip),
++            // Bare Space shares Ctrl+J's partial conversion when the caret
++            // is inside the reading, or an unfixed tail follows a fixed part.
++            Keysym::SPACE
++                if self.mode.current() == InputMode::Hiragana
++                    && !key.modifiers.control_key
++                    && !key.modifiers.alt_key
++                    && !key.modifiers.super_key
++                    && self.space_starts_partial() =>
++            {
++                self.insert_chunk_break()
++            }
+             Keysym::SPACE | Keysym::DOWN => self.start_conversion(LearningLookup::Use),
+             Keysym::LEFT => self.move_caret_left(),
+             Keysym::RIGHT => self.move_caret_right(),
+@@ -320,6 +366,14 @@ impl InputMethodEngine {
+         }
+     }
+ 
++    fn space_starts_partial(&self) -> bool {
++        let cursor = self.input_buf.cursor();
++        cursor > 0
++            && !self.input_buf.fixed_at(cursor - 1)
++            && (cursor < self.input_buf.char_count()
++                || (0..cursor).any(|i| self.input_buf.confirmed_at(i)))
++    }
++
+     /// Begin a new emoji-shortcode composing session.
+     ///
+     /// Resets any leftover state, switches the input mode to
+@@ -340,8 +394,8 @@ impl InputMethodEngine {
+     fn first_emoji_candidate(&self, reading: &str) -> Option<String> {
+         self.rewriter_variants(reading)
+             .into_iter()
++            .find(|(text, _desc)| !self.excludes_ff00_fffd(text))
+             .map(|(text, _desc)| text)
+-            .next()
+     }
+ 
+     /// Input a character during composing.
+@@ -384,6 +438,13 @@ impl InputMethodEngine {
+         (reading, text)
+     }
+ 
++    pub(super) fn record_composing_learning(&mut self, reading: &str, text: &str) {
++        if self.partial.is_some() {
++            self.confirm_partial();
++        }
++        self.record_final_learning(reading, text);
++    }
++
+     /// Commit the current composition (Enter).
+     pub(super) fn commit_composing(&mut self) -> EngineResult {
+         let (reading, text) = self.resolve_composing_commit();
+@@ -395,7 +456,7 @@ impl InputMethodEngine {
+                 .with_action(EngineAction::HideAuxText);
+         }
+ 
+-        self.record_learning(&reading, &text);
++        self.record_composing_learning(&reading, &text);
+         self.end_composition();
+ 
+         // HideCandidates is required here: the auto-suggest/live-conversion
+diff --git a/karukan-im/core/src/core/engine/input_buffer.rs b/karukan-im/core/src/core/engine/input_buffer.rs
+index c242ddad657fabf63b1137dc4c9e211d9ac0846b..12c5a285c0de9d59ee09d4986f35be6dbc6a5e48 100644
+--- a/karukan-im/core/src/core/engine/input_buffer.rs
++++ b/karukan-im/core/src/core/engine/input_buffer.rs
+@@ -50,6 +50,7 @@ use karukan_engine::romaji::Span;
+ enum Element {
+     /// A keystroke not yet consumed by a conversion rule
+     Romaji(char),
++    Fixed(char, Option<Rc<(String, String)>>),
+     /// A settled character: fired rule output (`ko` → こ), passthrough
+     /// (`1`), or direct input — excluded from romaji evaluation
+     /// `span` is the rule that wrote it, shared by every character it
+@@ -60,7 +61,7 @@ enum Element {
+ impl Element {
+     fn ch(&self) -> char {
+         match self {
+-            Element::Romaji(ch) | Element::Converted { ch, .. } => *ch,
++            Element::Romaji(ch) | Element::Fixed(ch, _) | Element::Converted { ch, .. } => *ch,
+         }
+     }
+ 
+@@ -79,7 +80,7 @@ impl Element {
+     fn span(&self) -> Option<&Rc<Span>> {
+         match self {
+             Element::Converted { span, .. } => Some(span),
+-            Element::Romaji(_) => None,
++            Element::Romaji(_) | Element::Fixed(..) => None,
+         }
+     }
+ 
+@@ -226,7 +227,7 @@ impl InputBuffer {
+         for element in &self.elements {
+             match element {
+                 Element::Romaji(ch) => run.push(*ch),
+-                Element::Converted { ch, .. } => {
++                Element::Fixed(ch, _) | Element::Converted { ch, .. } => {
+                     if !run.is_empty() {
+                         reading.push_str(&romaji.convert_flush(&run));
+                         run.clear();
+@@ -309,6 +310,116 @@ impl InputBuffer {
+         out
+     }
+ 
++    /// Replace only the selected range, keeping the rest of the record intact.
++    pub fn settled_range(&self, start: usize, end: usize, romaji: &RomajiConverter) -> String {
++        let mut out = String::new();
++        let mut run = String::new();
++        for element in &self.elements[start..end] {
++            if let Element::Romaji(ch) = element {
++                run.push(*ch);
++            } else {
++                out.push_str(&romaji.convert_flush(&run));
++                run.clear();
++                out.push(element.ch());
++            }
++        }
++        out.push_str(&romaji.convert_flush(&run));
++        out
++    }
++
++    pub fn fix_range(&mut self, start: usize, end: usize, text: &str) {
++        self.elements.splice(start..end, text.chars().map(|ch| Element::Fixed(ch, None)));
++        self.cursor = start + text.chars().count();
++    }
++
++    pub fn confirm_range(&mut self, start: usize, end: usize, reading: &str, surface: &str) {
++        let pair = Rc::new((reading.to_string(), surface.to_string()));
++        for element in &mut self.elements[start..end] {
++            if let Element::Fixed(_, metadata) = element {
++                *metadata = Some(pair.clone());
++            }
++        }
++    }
++
++    /// Reconstruct the original reading without changing display coordinates.
++    /// A damaged or unannotated fixed span has no trustworthy reading.
++    pub fn original_learning_reading(&self, romaji: &RomajiConverter) -> Option<String> {
++        let mut out = String::new();
++        let mut i = 0;
++        while i < self.elements.len() {
++            match &self.elements[i] {
++                Element::Fixed(_, Some(pair)) => {
++                    let mut end = i + 1;
++                    while end < self.elements.len() && matches!(
++                        &self.elements[end], Element::Fixed(_, Some(other)) if Rc::ptr_eq(pair, other)
++                    ) {
++                        end += 1;
++                    }
++                    let surface: String = self.elements[i..end].iter().map(Element::ch).collect();
++                    if surface != pair.1 { return None; }
++                    out.push_str(&pair.0);
++                    i = end;
++                }
++                Element::Fixed(_, None) => return None,
++                Element::Romaji(_) => {
++                    let start = i;
++                    while i < self.elements.len() && matches!(&self.elements[i], Element::Romaji(_)) {
++                        i += 1;
++                    }
++                    let run: String = self.elements[start..i].iter().map(Element::ch).collect();
++                    out.push_str(&romaji.convert_flush(&run));
++                }
++                element => {
++                    out.push(element.ch());
++                    i += 1;
++                }
++            }
++        }
++        Some(out)
++    }
++
++    pub fn learned_parts(&self) -> Vec<(String, String)> {
++        let mut out = Vec::new();
++        let mut i = 0;
++        while i < self.elements.len() {
++            if let Element::Fixed(_, Some(pair)) = &self.elements[i] {
++                let mut end = i + 1;
++                while end < self.elements.len() {
++                    match &self.elements[end] {
++                        Element::Fixed(_, Some(other)) if Rc::ptr_eq(pair, other) => end += 1,
++                        _ => break,
++                    }
++                }
++                let surface: String = self.elements[i..end].iter().map(Element::ch).collect();
++                if surface == pair.1 {
++                    out.push((pair.0.clone(), pair.1.clone()));
++                }
++                i = end;
++            } else {
++                i += 1;
++            }
++        }
++        out
++    }
++
++    pub fn restore_range(&mut self, start: usize, end: usize, reading: &str) {
++        self.elements.splice(start..end, reading.chars().map(Element::direct));
++        self.cursor = start + reading.chars().count();
++    }
++
++    pub fn reading_fixed_at(&self, index: usize) -> bool {
++        let active = self.active_run();
++        self.fixed_at(if index >= active.start { index + active.len() } else { index })
++    }
++
++    pub fn confirmed_at(&self, index: usize) -> bool {
++        matches!(self.elements.get(index), Some(Element::Fixed(_, Some(_))))
++    }
++
++    pub fn fixed_at(&self, index: usize) -> bool {
++        matches!(self.elements.get(index), Some(Element::Fixed(..)))
++    }
++
+     pub fn char_count(&self) -> usize {
+         self.elements.len()
+     }
+diff --git a/karukan-im/core/src/core/engine/mod.rs b/karukan-im/core/src/core/engine/mod.rs
+index ea2a4493c4c0d31a3c0c6660aef4be71bcf5459f..9cabeb5a8299bb7538c5ca5173665a0039c6dd2a 100644
+--- a/karukan-im/core/src/core/engine/mod.rs
++++ b/karukan-im/core/src/core/engine/mod.rs
+@@ -16,6 +16,7 @@ mod input;
+ mod input_buffer;
+ mod mode;
+ mod model;
++mod partial;
+ mod strategy;
+ mod transliterate;
+ mod types;
+@@ -138,6 +139,7 @@ pub struct InputMethodEngine {
+     mode: ModeState,
+     /// Composition record: per-display-char elements plus the caret
+     input_buf: InputBuffer,
++    partial: Option<partial::PartialConversion>,
+     /// Live conversion state
+     live: LiveConversion,
+     /// Internal chunking of the composing buffer built by
+@@ -190,6 +192,7 @@ impl InputMethodEngine {
+             guard: OverloadGuard::new(EngineConfig::default().timeout_ms),
+             mode: ModeState::default(),
+             input_buf: InputBuffer::new(),
++            partial: None,
+             live: LiveConversion::default(),
+             chunks: Vec::new(),
+             chunk_breaks: Vec::new(),
+@@ -294,6 +297,7 @@ impl InputMethodEngine {
+     /// Every path that ends (or freshly starts) a composition goes through
+     /// here, so a new composition-scoped field is a one-line change.
+     pub(super) fn clear_composition(&mut self) {
++        self.partial = None;
+         self.input_buf.clear();
+         self.live.shown = false;
+         self.chunks.clear();
+@@ -328,6 +332,9 @@ impl InputMethodEngine {
+     /// Consumed even with nothing to select, so the chord never leaks to the
+     /// application.
+     pub(super) fn select_shown_candidate(&mut self, digit: usize) -> EngineResult {
++        if self.partial.as_ref().is_some_and(|p| p.open) {
++            return self.select_partial_candidate(digit);
++        }
+         let Some(candidates) = self.shown_candidates_mut() else {
+             return EngineResult::not_consumed();
+         };
+@@ -572,6 +579,18 @@ impl InputMethodEngine {
+     /// list, the composing suggestions, the source views — and the dedup
+     /// may have dropped the rewriter row that carried it.
+     fn settle_candidates(&self, candidates: Vec<Candidate>) -> CandidateList {
++        self.settle_candidates_with_filter(candidates, true)
++    }
++
++    /// The opt-in Unicode range filter checks candidate text, not its reading
++    /// or description. Explicit transliteration bypasses it like the older
++    /// width filters; ordinary input/committed text is not rewritten.
++    fn excludes_ff00_fffd(&self, text: &str) -> bool {
++        self.config.exclude_ff00_fffd
++            && text.chars().any(|c| ('\u{FF00}'..='\u{FFFD}').contains(&c))
++    }
++
++    fn settle_candidates_with_filter(&self, candidates: Vec<Candidate>, filter_width: bool) -> CandidateList {
+         let mut seen = HashSet::new();
+         let settled = candidates
+             .into_iter()
+@@ -579,6 +598,20 @@ impl InputMethodEngine {
+                 if candidate.source == Some(CandidateSource::Model) {
+                     candidate.text = self.settle_text(&candidate.text);
+                 }
++                // Check the actual candidate after model-width settlement.
++                if filter_width && self.excludes_ff00_fffd(&candidate.text) {
++                    return None;
++                }
++                if filter_width && self.config.exclude_fullwidth_alphanumeric
++                    && candidate.text.chars().any(|c| matches!(c, '\u{FF10}'..='\u{FF19}' | '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}'))
++                {
++                    return None;
++                }
++                if filter_width && self.config.exclude_halfwidth_katakana
++                    && candidate.text.chars().any(|c| matches!(c, '\u{FF61}'..='\u{FF9F}'))
++                {
++                    return None;
++                }
+                 if candidate.description.is_none() {
+                     candidate.description =
+                         karukan_engine::single_kanji_description(&candidate.text)
+@@ -675,7 +708,8 @@ impl InputMethodEngine {
+     /// is emptied so Ctrl+digit cannot pick what is off screen. The emoji
+     /// picker stays: it is the whole mode.
+     fn hide_candidate_window(&mut self, mut result: EngineResult) -> EngineResult {
+-        if self.config.candidate_window == CandidateWindow::Always
++        if self.partial.as_ref().is_some_and(|p| p.open)
++            || self.config.candidate_window == CandidateWindow::Always
+             || !matches!(self.state, InputState::Composing { .. })
+             || self.mode.current() == InputMode::Emoji
+         {
+@@ -700,7 +734,7 @@ impl InputMethodEngine {
+             InputState::Empty => String::new(),
+             InputState::Composing { .. } => {
+                 let (reading, text) = self.resolve_composing_commit();
+-                self.record_learning(&reading, &text);
++                self.record_composing_learning(&reading, &text);
+                 self.end_composition();
+                 text
+             }
+diff --git a/karukan-im/core/src/core/engine/partial.rs b/karukan-im/core/src/core/engine/partial.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..daad30cb5215650368c03ad6b28628ae2756a5f3
+--- /dev/null
++++ b/karukan-im/core/src/core/engine/partial.rs
+@@ -0,0 +1,131 @@
++//! Candidate selection for the last manually converted range.
++use super::*;
++
++pub(super) struct PartialConversion {
++    pub(super) start: usize,
++    pub(super) end: usize,
++    reading: String,
++    context: String,
++    surface: String,
++    candidates: CandidateList,
++    pub(super) open: bool,
++}
++
++impl PartialConversion {
++    pub(super) fn new(start: usize, end: usize, reading: String, context: String, surface: String) -> Self {
++        Self { start, end, reading, context, surface, candidates: CandidateList::default(), open: false }
++    }
++}
++
++impl InputMethodEngine {
++    pub(super) fn partial_key(&mut self, key: &KeyEvent) -> Option<EngineResult> {
++        let open = self.partial.as_ref()?.open;
++        if !key.modifiers.control_key && !key.modifiers.alt_key && !key.modifiers.super_key {
++            if key.keysym == Keysym::SPACE || (open && matches!(key.keysym, Keysym::UP | Keysym::DOWN)) {
++                return Some(self.cycle_partial(key.modifiers.shift_key || key.keysym == Keysym::UP));
++            }
++            if open && key.keysym == Keysym::ESCAPE {
++                let part = self.partial.take().unwrap();
++                self.input_buf.restore_range(part.start, part.end, &part.reading);
++                self.chunk_breaks.clear();
++                return Some(self.show_manual_conversion());
++            }
++        }
++        if open && (key.keysym == Keysym::RETURN ||
++            (key.modifiers.control_key && matches!(key.keysym, Keysym::KEY_M | Keysym::KEY_M_UPPER))) {
++            return Some(self.confirm_partial());
++        }
++        if open && key.modifiers.control_key && !key.modifiers.alt_key && !key.modifiers.super_key {
++            if let Some(digit) = key.keysym.digit_value() {
++                return Some(self.select_partial_candidate(digit));
++            }
++        }
++        // Moving the caret cancels the tentative range, rather than
++        // silently confirming it. Restore the reading before moving so
++        // the caret uses reading coordinates even after a length change.
++        let caret_move = matches!(key.keysym,
++            Keysym::LEFT | Keysym::RIGHT | Keysym::HOME | Keysym::END)
++            || (key.modifiers.control_key && matches!(key.keysym,
++                Keysym::KEY_A | Keysym::KEY_A_UPPER |
++                Keysym::KEY_B | Keysym::KEY_B_UPPER |
++                Keysym::KEY_E | Keysym::KEY_E_UPPER |
++                Keysym::KEY_F | Keysym::KEY_F_UPPER));
++        if caret_move {
++            let part = self.partial.take().unwrap();
++            self.input_buf.restore_range(part.start, part.end, &part.reading);
++            self.chunk_breaks.clear();
++            self.show_manual_conversion();
++            // The ordinary composing handler performs the requested move
++            // and emits the restored preedit and HideCandidates.
++            return None;
++        }
++        // Other edits end this candidate session before the
++        // buffer can change. Earlier converted text remains fixed.
++        if open {
++            self.confirm_partial();
++        } else {
++            self.partial = None;
++        }
++        None
++    }
++
++    pub(super) fn cycle_partial(&mut self, backwards: bool) -> EngineResult {
++        let mut part = self.partial.take().unwrap();
++        if !part.open {
++            let mut rows = self.lookup_learning_candidates(&part.reading);
++            rows.push(Candidate::with_reading(part.surface.clone(), &part.reading));
++            rows.extend(self.run_kana_kanji_conversion(
++                &part.reading, &part.context, self.config.num_candidates, Budget::Space,
++            ).into_iter().map(|s| Candidate::with_reading(s, &part.reading)));
++            rows.push(Candidate::with_reading(part.reading.clone(), &part.reading));
++            rows.extend(self.lookup_dict_candidates(&part.reading));
++            rows.extend(self.lookup_rewriter_variants(&part.reading));
++            // Predictive candidates must not swallow the unconverted suffix.
++            rows.retain(|c| !c.text.is_empty() && c.reading.as_deref().is_none_or(|r| r == part.reading.as_str()));
++            part.candidates = self.settle_candidates(rows);
++            if part.candidates.is_empty() {
++                self.partial = Some(part);
++                return self.show_manual_conversion();
++            }
++            part.open = true;
++        } else if backwards {
++            part.candidates.move_prev();
++        } else {
++            part.candidates.move_next();
++        }
++        self.apply_partial(part)
++    }
++
++    pub(super) fn select_partial_candidate(&mut self, digit: usize) -> EngineResult {
++        let mut part = self.partial.take().unwrap();
++        if part.candidates.select_on_page(digit).is_none() {
++            self.partial = Some(part);
++            return EngineResult::consumed();
++        }
++        self.apply_partial(part);
++        self.confirm_partial()
++    }
++
++    pub(super) fn confirm_partial(&mut self) -> EngineResult {
++        if let Some(part) = self.partial.take() {
++            self.input_buf.confirm_range(part.start, part.end, &part.reading, &part.surface);
++        }
++        self.show_manual_conversion()
++    }
++
++    fn apply_partial(&mut self, mut part: PartialConversion) -> EngineResult {
++        if let Some(text) = part.candidates.selected_text() {
++            self.input_buf.fix_range(part.start, part.end, text);
++            part.surface = text.to_string();
++            part.end = self.input_buf.cursor();
++            self.chunk_breaks.clear();
++            self.chunk_breaks.push(self.input_buf.reading_cursor());
++        }
++        let candidates = part.candidates.clone();
++        self.partial = Some(part);
++        let mut result = self.show_manual_conversion();
++        result.actions.retain(|a| !matches!(a, EngineAction::HideCandidates));
++        result.actions.push(EngineAction::ShowCandidates(candidates));
++        result
++    }
++}
+diff --git a/karukan-im/core/src/core/engine/tests/chunks.rs b/karukan-im/core/src/core/engine/tests/chunks.rs
+index aba794930634c04c459bb52a91d6c64435ac1f47..37c71c309fd508dbc90c737aa20d5b5003e80a19 100644
+--- a/karukan-im/core/src/core/engine/tests/chunks.rs
++++ b/karukan-im/core/src/core/engine/tests/chunks.rs
+@@ -361,160 +361,319 @@ fn test_aux_text_lctx_is_current_chunk_lctx() {
+ }
+ 
+ #[test]
+-fn test_ctrl_j_starts_a_new_chunk() {
+-    // Ctrl+J places a manual boundary at the caret: the settled text stops
+-    // reconverting and the next keystroke starts a fresh chunk.
+-    let mut engine = make_chunk_engine(40);
+-    type_aiue(&mut engine); // "あいうえ" → one chunk
+-    assert_eq!(engine.chunks.len(), 1);
++fn test_ctrl_j_converts_only_left_of_caret() {
++    for candidate_window in [false, true] {
++        let mut engine = make_chunk_engine(40);
++        seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++        seed_model_cache(&mut engine, "ウエ", "愛", &["上"]);
++        type_aiue(&mut engine);
++        if candidate_window {
++            engine.process_key(&press_key(Keysym::SPACE));
++            assert!(matches!(engine.state(), InputState::Conversion { .. }));
++        }
++        engine.process_key(&press_key(Keysym::LEFT));
++        engine.process_key(&press_key(Keysym::LEFT));
++        assert_eq!(engine.input_buf.cursor(), 2);
++        let result = engine.process_key(&press_ctrl(Keysym::KEY_J));
++        assert!(matches!(engine.state(), InputState::Composing { .. }));
++        assert_eq!(engine.input_buf.display(), "愛うえ");
++        assert_eq!(engine.preedit().unwrap().text(), "愛うえ");
++        assert_eq!(engine.input_buf.cursor(), 1);
++        assert!(!engine.live.shown);
++        assert!(!result.actions.iter().any(|a| matches!(
++            a, EngineAction::Commit(_)
++        )));
++        assert!(result.actions.iter().any(|a| matches!(a, EngineAction::ShowCandidates(_))));
++        assert!(!engine.input_buf.confirmed_at(0));
++        let result = engine.process_key(&press_key(Keysym::RETURN));
++        assert!(result.actions.iter().any(|a| matches!(a, EngineAction::HideCandidates)));
++        assert!(!result.actions.iter().any(|a| matches!(a, EngineAction::Commit(_))));
++        assert!(engine.input_buf.confirmed_at(0));
++        assert_eq!(engine.input_buf.learned_parts(), vec![("あい".to_string(), "愛".to_string())]);
++        assert_eq!(engine.preedit().unwrap().attributes(),
++            &[crate::core::preedit::PreeditAttribute::underline(1, 3)]);
++        assert!(engine.input_buf.fixed_at(0));
++        assert!(!engine.input_buf.fixed_at(1));
++
++        engine.process_key(&press_ctrl(Keysym::KEY_J));
++        assert_eq!(engine.input_buf.display(), "愛うえ");
++        engine.process_key(&press_key(Keysym::END));
++        engine.process_key(&press_ctrl(Keysym::KEY_J));
++        assert_eq!(engine.input_buf.display(), "愛上");
++        engine.process_key(&press_key(Keysym::RETURN));
++        assert!(engine.preedit().unwrap().attributes().is_empty());
++        assert_eq!(engine.input_buf.learned_parts().len(), 2);
++        let result = engine.process_key(&press_key(Keysym::RETURN));
++        assert!(result.actions.iter().any(|a| matches!(a, EngineAction::Commit(text) if text == "愛上")));
++    }
++}
+ 
++#[test]
++fn test_ctrl_j_keeps_suffix_raw_after_typing_with_live_enabled() {
++    let mut engine = make_chunk_engine(40);
++    engine.live.enabled = true;
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++    seed_model_cache(&mut engine, "ウエオ", "愛", &["上尾"]);
++    type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    assert_eq!(engine.chunk_breaks, vec![4]);
+-
+-    engine.process_key(&press('o')); // "あいうえお"
+-    let readings: Vec<&str> = engine.chunks.iter().map(|c| c.reading.as_str()).collect();
+-    assert_eq!(readings, vec!["あいうえ", "お"]);
++    assert_eq!(engine.preedit().unwrap().text(), "愛うえ");
++    engine.process_key(&press_key(Keysym::RETURN));
++    engine.process_key(&press_key(Keysym::END));
++    engine.process_key(&press('o'));
++    assert_eq!(engine.preedit().unwrap().text(), "愛うえお");
++    engine.process_key(&press_ctrl(Keysym::KEY_J));
++    assert_eq!(engine.preedit().unwrap().text(), "愛上尾");
+ }
+ 
+ #[test]
+-fn test_ctrl_j_at_end_shows_empty_new_chunk_in_aux() {
+-    // A break armed at the end of the reading has no chunk text yet; the aux
+-    // must switch to the new empty chunk (0/max) so the user can see the cut
+-    // happened at all.
++fn test_ctrl_j_at_start_does_not_convert() {
+     let mut engine = make_chunk_engine(40);
+     type_aiue(&mut engine);
+-    let result = engine.process_key(&press_ctrl(Keysym::KEY_J));
++    engine.process_key(&press_key(Keysym::HOME));
++    engine.process_key(&press_ctrl(Keysym::KEY_J));
++    assert_eq!(engine.input_buf.display(), "あいうえ");
++    assert_eq!(engine.input_buf.cursor(), 0);
++}
++
++#[test]
++fn test_aux_shows_current_chunk_with_fill_counter() {
++    // The aux reading is the chunk under the caret plus a used/max counter,
++    // and it follows cursor movement across chunks.
++    let mut engine = make_chunk_engine(2);
++    engine.process_key(&press('a'));
++    let result = engine.process_key(&press('a'));
+     let aux = last_aux_text(&result).expect("aux text action");
+-    assert!(aux.contains("0/40"), "aux was: {aux}");
+-    assert_eq!(engine.current_chunk_index(), engine.chunks.len());
+-    // The new chunk's lctx is everything before the break.
+-    assert!(aux.contains("lctx:"), "aux was: {aux}");
++    assert!(aux.contains("ああ 2/2"), "aux was: {aux}");
+ 
+-    // The next keystroke opens the chunk for real: 1 char used.
+-    let result = engine.process_key(&press('o'));
++    type_aiue(&mut engine); // "ああ" + "あいうえ" → ["ああ", "あい", "うえ"]
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
++    let result = engine.process_key(&press_key(Keysym::LEFT)); // caret inside "あい"
+     let aux = last_aux_text(&result).expect("aux text action");
+-    assert!(aux.contains("お 1/40"), "aux was: {aux}");
++    assert!(aux.contains("あい 2/2"), "aux was: {aux}");
+ }
+ 
+ #[test]
+-fn test_caret_on_manual_break_tracks_right_chunk() {
+-    // On a mid-reading manual break the next keystroke joins the right-hand
+-    // chunk (the boundary stays left of the insert), so that is the chunk
+-    // the aux shows.
+-    let mut engine = make_chunk_engine(40);
+-    type_aiue(&mut engine);
+-    engine.process_key(&press_key(Keysym::LEFT));
+-    engine.process_key(&press_key(Keysym::LEFT)); // caret between い and う
+-    let result = engine.process_key(&press_ctrl(Keysym::KEY_J)); // ["あい", "うえ"]
+-    assert_eq!(engine.current_chunk_index(), 1);
+-    let aux = last_aux_text(&result).expect("aux text action");
+-    assert!(aux.contains("うえ 2/40"), "aux was: {aux}");
++fn test_append_keeps_leading_chunks_cached() {
++    // Typing at the end leaves the leading chunks' readings and lctx
++    // unchanged, so they are cache hits — only the tail chunk is converted.
++    let mut engine = make_chunk_engine(2);
++    seed_model_cache(&mut engine, "アイ", "", &["KEEP0"]);
++    type_aiue(&mut engine); // ["あい", "うえ"]
++    assert_eq!(engine.chunks[0].converted, "KEEP0");
++
++    engine.process_key(&press('o')); // "あいうえお"
++    let readings: Vec<&str> = engine.chunks.iter().map(|s| s.reading.as_str()).collect();
++    assert_eq!(readings, vec!["あい", "うえ", "お"]);
++    assert_eq!(engine.chunks[0].converted, "KEEP0");
+ }
+ 
+ #[test]
+-fn test_ctrl_j_freezes_left_chunk_conversion() {
+-    // The chunk left of a manual boundary keeps its reading and lctx as
+-    // typing continues, so it stays a cache hit and never flickers.
++fn test_ctrl_j_space_preserves_reading_suffix_and_caret() {
+     let mut engine = make_chunk_engine(40);
+-    seed_model_cache(&mut engine, "アイウエ", "", &["KEEP"]);
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
+     type_aiue(&mut engine);
+-    assert_eq!(engine.chunks[0].converted, "KEEP");
+-
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    engine.process_key(&press('o'));
+-    engine.process_key(&press_key(Keysym::BACKSPACE));
+-    engine.process_key(&press('k'));
+-    engine.process_key(&press('a'));
+-    let readings: Vec<&str> = engine.chunks.iter().map(|c| c.reading.as_str()).collect();
+-    assert_eq!(readings, vec!["あいうえ", "か"]);
+-    assert_eq!(engine.chunks[0].converted, "KEEP");
++    assert_eq!(engine.input_buf.display(), "愛うえ");
++    let result = engine.process_key(&press_key(Keysym::SPACE));
++    assert!(result.actions.iter().any(|a| matches!(a, EngineAction::ShowCandidates(_))));
++    // The original reading is a rewriter candidate even without a beam model.
++    for _ in 0..20 {
++        if engine.input_buf.display() == "あいうえ" { break; }
++        engine.process_key(&press_key(Keysym::SPACE));
++    }
++    assert_eq!(engine.input_buf.display(), "あいうえ");
++    assert_eq!(engine.input_buf.cursor(), 2);
++    engine.process_key(&press_key(Keysym::RIGHT));
++    assert_eq!(engine.input_buf.cursor(), 3);
++    assert_eq!(engine.input_buf.display(), "あいうえ");
+ }
+ 
+ #[test]
+-fn test_ctrl_j_overrides_symbol_absorption() {
+-    // Absorption would keep 「あいうえ、」 one chunk; a manual boundary at
+-    // the mark forces the split the user asked for.
++fn test_ctrl_j_escape_restores_reading() {
+     let mut engine = make_chunk_engine(40);
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
+     type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    engine.process_key(&press(',')); // 、
+-    let readings: Vec<&str> = engine.chunks.iter().map(|c| c.reading.as_str()).collect();
+-    assert_eq!(readings, vec!["あいうえ", "、"]);
++    engine.process_key(&press_key(Keysym::ESCAPE));
++    assert_eq!(engine.input_buf.display(), "あいうえ");
++    assert_eq!(engine.input_buf.cursor(), 2);
++    assert!(engine.input_buf.learned_parts().is_empty());
+ }
+ 
+ #[test]
+-fn test_manual_break_shifts_with_edits_to_its_left() {
+-    // Typing before a manual boundary moves it with the text, so it keeps
+-    // pointing at the same spot in the reading.
++fn test_ctrl_j_learning_full_and_parts() {
+     let mut engine = make_chunk_engine(40);
++    engine.learning = Some(LearningCache::new(LearningConfig::default()));
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++    seed_model_cache(&mut engine, "ウエ", "愛", &["上"]);
+     type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    engine.process_key(&press('o')); // ["あいうえ", "お"]
+-
+-    engine.process_key(&press_key(Keysym::HOME));
+-    engine.process_key(&press('k'));
+-    engine.process_key(&press('a')); // "かあいうえお"
+-    assert_eq!(engine.input_buf.reading(), "かあいうえお");
+-    let readings: Vec<&str> = engine.chunks.iter().map(|c| c.reading.as_str()).collect();
+-    assert_eq!(readings, vec!["かあいうえ", "お"]);
++    engine.process_key(&press_key(Keysym::RETURN));
++    engine.process_key(&press_key(Keysym::END));
++    engine.process_key(&press_ctrl(Keysym::KEY_J));
++    engine.process_key(&press_key(Keysym::RETURN));
++    assert!(engine.learning.as_ref().unwrap().lookup("あい").is_empty());
++    engine.process_key(&press_key(Keysym::RETURN));
++    let cache = engine.learning.as_ref().unwrap();
++    for (reading, surface) in [("あい", "愛"), ("うえ", "上"), ("あいうえ", "愛上")] {
++        assert!(cache.lookup(reading).iter().any(|(s, _)| s == surface));
++    }
++    assert!(cache.lookup("愛うえ").is_empty());
+ }
+ 
+ #[test]
+-fn test_manual_break_cleared_on_commit() {
++fn test_ctrl_j_learning_priority() {
+     let mut engine = make_chunk_engine(40);
++    let mut cache = LearningCache::new(LearningConfig::default());
++    cache.record("あい", "藍");
++    engine.learning = Some(cache);
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
+     type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    assert!(!engine.chunk_breaks.is_empty());
+-
+-    engine.process_key(&press_key(Keysym::RETURN));
+-    assert!(engine.chunk_breaks.is_empty());
++    assert_eq!(engine.input_buf.display(), "藍うえ");
++    engine.process_key(&press_key(Keysym::ESCAPE));
++    assert_eq!(engine.input_buf.display(), "あいうえ");
+ }
+ 
+ #[test]
+-fn test_manual_break_dropped_when_erased_past() {
+-    // Backspacing the right-hand chunk away leaves the boundary at the end
+-    // of the reading (still armed); erasing further keeps it in range.
++fn test_ctrl_j_learning_normal_commit_path() {
+     let mut engine = make_chunk_engine(40);
++    engine.learning = Some(LearningCache::new(LearningConfig::default()));
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
+     type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+-    engine.process_key(&press('o')); // ["あいうえ", "お"]
++    engine.process_key(&press_key(Keysym::RETURN));
++    engine.finish_conversion("愛上", &Some("愛うえ".to_string()));
++    let cache = engine.learning.as_ref().unwrap();
++    assert!(cache.lookup("愛うえ").is_empty());
++    assert!(cache.lookup("あいうえ").iter().any(|(s, _)| s == "愛上"));
++}
+ 
+-    for _ in 0..5 {
+-        engine.process_key(&press_key(Keysym::BACKSPACE));
++#[test]
++fn test_space_partial_and_ctrl_j_interoperate() {
++    for first_space in [true, false] {
++        let mut engine = make_chunk_engine(40);
++        engine.learning = Some(LearningCache::new(LearningConfig::default()));
++        seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++        seed_model_cache(&mut engine, "ウエ", "愛", &["上"]);
++        type_aiue(&mut engine);
++        engine.process_key(&press_key(Keysym::LEFT));
++        engine.process_key(&press_key(Keysym::LEFT));
++        let first = if first_space { press_key(Keysym::SPACE) } else { press_ctrl(Keysym::KEY_J) };
++        let result = engine.process_key(&first);
++        assert!(result.actions.iter().any(|a| matches!(a, EngineAction::ShowCandidates(_))));
++        assert_eq!(engine.input_buf.display(), "愛うえ");
++        engine.process_key(&press_key(Keysym::RETURN));
++        assert!(engine.input_buf.confirmed_at(0));
++        assert_eq!(engine.preedit().unwrap().attributes(),
++            &[crate::core::preedit::PreeditAttribute::underline(1, 3)]);
++        engine.process_key(&press_key(Keysym::END));
++        let second = if first_space { press_ctrl(Keysym::KEY_J) } else { press_key(Keysym::SPACE) };
++        engine.process_key(&second);
++        assert_eq!(engine.input_buf.display(), "愛上");
++        engine.process_key(&press_key(Keysym::RETURN));
++        let result = engine.process_key(&press_key(Keysym::RETURN));
++        assert!(result.actions.iter().any(|a| matches!(a, EngineAction::Commit(text) if text == "愛上")));
++        let cache = engine.learning.as_ref().unwrap();
++        for (reading, surface) in [("あい", "愛"), ("うえ", "上"), ("あいうえ", "愛上")] {
++            assert!(cache.lookup(reading).iter().any(|(s, _)| s == surface));
++        }
+     }
+-    assert!(matches!(engine.state(), InputState::Empty));
+-    assert!(engine.chunk_breaks.is_empty());
+ }
+ 
+ #[test]
+-fn test_aux_shows_current_chunk_with_fill_counter() {
+-    // The aux reading is the chunk under the caret plus a used/max counter,
+-    // and it follows cursor movement across chunks.
+-    let mut engine = make_chunk_engine(2);
+-    engine.process_key(&press('a'));
+-    let result = engine.process_key(&press('a'));
+-    let aux = last_aux_text(&result).expect("aux text action");
+-    assert!(aux.contains("ああ 2/2"), "aux was: {aux}");
++fn test_space_at_edges_keeps_normal_conversion() {
++    for home in [true, false] {
++        let mut engine = make_chunk_engine(40);
++        type_aiue(&mut engine);
++        if home { engine.process_key(&press_key(Keysym::HOME)); }
++        engine.process_key(&press_key(Keysym::SPACE));
++        assert!(matches!(engine.state(), InputState::Conversion { .. }));
++    }
++}
+ 
+-    type_aiue(&mut engine); // "ああ" + "あいうえ" → ["ああ", "あい", "うえ"]
++#[test]
++fn test_space_partial_cycle_and_escape() {
++    let mut engine = make_chunk_engine(40);
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++    type_aiue(&mut engine);
+     engine.process_key(&press_key(Keysym::LEFT));
+     engine.process_key(&press_key(Keysym::LEFT));
+-    let result = engine.process_key(&press_key(Keysym::LEFT)); // caret inside "あい"
+-    let aux = last_aux_text(&result).expect("aux text action");
+-    assert!(aux.contains("あい 2/2"), "aux was: {aux}");
++    engine.process_key(&press_key(Keysym::SPACE));
++    let result = engine.process_key(&press_key(Keysym::SPACE));
++    assert!(result.actions.iter().any(|a| matches!(a, EngineAction::ShowCandidates(_))));
++    assert!(engine.input_buf.display().ends_with("うえ"));
++    engine.process_key(&press_key(Keysym::ESCAPE));
++    assert_eq!(engine.input_buf.display(), "あいうえ");
++    assert_eq!(engine.input_buf.cursor(), 2);
+ }
+ 
+ #[test]
+-fn test_append_keeps_leading_chunks_cached() {
+-    // Typing at the end leaves the leading chunks' readings and lctx
+-    // unchanged, so they are cache hits — only the tail chunk is converted.
+-    let mut engine = make_chunk_engine(2);
+-    seed_model_cache(&mut engine, "アイ", "", &["KEEP0"]);
+-    type_aiue(&mut engine); // ["あい", "うえ"]
+-    assert_eq!(engine.chunks[0].converted, "KEEP0");
++fn test_partial_cursor_move_restores_reading() {
++    for space in [true, false] {
++        for (key, expected) in [
++            (Keysym::LEFT, 1), (Keysym::RIGHT, 3),
++            (Keysym::HOME, 0), (Keysym::END, 4),
++        ] {
++            let mut engine = make_chunk_engine(40);
++            engine.learning = Some(LearningCache::new(LearningConfig::default()));
++            seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++            type_aiue(&mut engine);
++            engine.process_key(&press_key(Keysym::LEFT));
++            engine.process_key(&press_key(Keysym::LEFT));
++            let trigger = if space { press_key(Keysym::SPACE) } else { press_ctrl(Keysym::KEY_J) };
++            engine.process_key(&trigger);
++            assert_eq!(engine.input_buf.display(), "愛うえ");
++            let result = engine.process_key(&press_key(key));
++            assert_eq!(engine.input_buf.display(), "あいうえ");
++            assert_eq!(engine.input_buf.cursor(), expected);
++            assert!(engine.partial.is_none());
++            assert!(engine.input_buf.learned_parts().is_empty());
++            assert!(result.actions.iter().any(|a| matches!(a, EngineAction::HideCandidates)));
++            assert!(!result.actions.iter().any(|a| matches!(a, EngineAction::Commit(_))));
++            if expected == 1 {
++                engine.process_key(&press_key(Keysym::RIGHT));
++                engine.process_key(&trigger);
++                assert_eq!(engine.input_buf.display(), "愛うえ");
++                engine.process_key(&press_key(Keysym::ESCAPE));
++            }
++            engine.process_key(&press_key(Keysym::RETURN));
++            assert!(!engine.learning.as_ref().unwrap().lookup("あい").iter().any(|(s, _)| s == "愛"));
++        }
++    }
++}
+ 
+-    engine.process_key(&press('o')); // "あいうえお"
+-    let readings: Vec<&str> = engine.chunks.iter().map(|s| s.reading.as_str()).collect();
+-    assert_eq!(readings, vec!["あい", "うえ", "お"]);
+-    assert_eq!(engine.chunks[0].converted, "KEEP0");
++#[test]
++fn test_partial_cursor_move_preserves_confirmed_prefix() {
++    let mut engine = make_chunk_engine(40);
++    seed_model_cache(&mut engine, "アイ", "", &["愛"]);
++    seed_model_cache(&mut engine, "ウエ", "愛", &["上"]);
++    type_aiue(&mut engine);
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_key(Keysym::LEFT));
++    engine.process_key(&press_ctrl(Keysym::KEY_J));
++    engine.process_key(&press_key(Keysym::RETURN));
++    engine.process_key(&press_key(Keysym::END));
++    engine.process_key(&press_key(Keysym::SPACE));
++    assert_eq!(engine.input_buf.display(), "愛上");
++    engine.process_key(&press_ctrl(Keysym::KEY_B));
++    assert_eq!(engine.input_buf.display(), "愛うえ");
++    assert_eq!(engine.input_buf.cursor(), 2);
++    assert!(engine.input_buf.confirmed_at(0));
++    assert_eq!(engine.input_buf.learned_parts(), vec![("あい".to_string(), "愛".to_string())]);
++    assert_eq!(engine.preedit().unwrap().attributes(),
++        &[crate::core::preedit::PreeditAttribute::underline(1, 3)]);
+ }
+diff --git a/karukan-im/core/src/core/engine/tests/katakana.rs b/karukan-im/core/src/core/engine/tests/katakana.rs
+index 886d306d4f6042ef13b6b32420a36feba23453d4..89d6325cedaca70a72ab21cf6142d2d653957aa1 100644
+--- a/karukan-im/core/src/core/engine/tests/katakana.rs
++++ b/karukan-im/core/src/core/engine/tests/katakana.rs
+@@ -26,7 +26,7 @@ fn test_ctrl_k_converts_to_katakana() {
+         "Ctrl+K must not commit"
+     );
+     assert_eq!(engine.preedit().unwrap().text(), "アイウエオ");
+-    assert!(matches!(engine.state(), InputState::Conversion { .. }));
++    assert!(matches!(engine.state(), InputState::Composing { .. }));
+ 
+     let enter = engine.process_key(&press_key(Keysym::RETURN));
+     assert!(
+@@ -70,11 +70,10 @@ fn test_ctrl_k_during_conversion_selects_katakana() {
+ }
+ 
+ #[test]
+-fn test_escape_after_ctrl_k_returns_to_hiragana() {
++fn test_typing_after_ctrl_k_is_hiragana() {
+     let mut engine = InputMethodEngine::new();
+     type_aiueo(&mut engine);
+     engine.process_key(&press_ctrl(Keysym::KEY_K));
+-    engine.process_key(&press_key(Keysym::ESCAPE));
+-    assert!(matches!(engine.state(), InputState::Composing { .. }));
+-    assert_eq!(engine.preedit().unwrap().text(), "あいうえお");
++    engine.process_key(&press('a'));
++    assert_eq!(engine.preedit().unwrap().text(), "アイウエオあ");
+ }
+diff --git a/karukan-im/core/src/core/engine/tests/rewriter.rs b/karukan-im/core/src/core/engine/tests/rewriter.rs
+index 326fbcf94ab92475668cdb127652d48d36b64605..2c5fae8425609055d79fd15099c142b4045f7b60 100644
+--- a/karukan-im/core/src/core/engine/tests/rewriter.rs
++++ b/karukan-im/core/src/core/engine/tests/rewriter.rs
+@@ -290,6 +290,9 @@ fn typing_three_dots_emits_ellipsis_in_auto_suggest_and_conversion() {
+ #[test]
+ fn typing_a_then_space_emits_half_width_katakana() {
+     let mut engine = InputMethodEngine::new();
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    engine.config.exclude_ff00_fffd = false;
+     type_keys(&mut engine, "a");
+ 
+     let result = engine.process_key(&press_key(Keysym::SPACE));
+diff --git a/karukan-im/core/src/core/engine/tests/source_filter.rs b/karukan-im/core/src/core/engine/tests/source_filter.rs
+index 5f7dfbb82dd452d273fdfd5861f32b9a19b9b0ac..06475ad42e007ccd92c1d64ff68e00d0f2a6891b 100644
+--- a/karukan-im/core/src/core/engine/tests/source_filter.rs
++++ b/karukan-im/core/src/core/engine/tests/source_filter.rs
+@@ -859,12 +859,12 @@ fn test_ai_view_respects_a_manual_chunk_break() {
+     engine.process_key(&press_ctrl(Keysym::KEY_J));
+     engine.process_key(&press('u'));
+     engine.process_key(&press('e'));
+-    assert_eq!(engine.chunk_breaks, vec![2]);
++    assert_eq!(engine.chunk_breaks, vec![1]);
+ 
+     // The window starts at the manual break, so the prefix is the frozen
+     // 「愛」 and only 「うえ」 is beamed.
+-    let chars: Vec<char> = "あいうえ".chars().collect();
+-    assert_eq!(engine.beam_span_start(&chars), 2);
++    let chars: Vec<char> = engine.input_buf.reading().chars().collect();
++    assert_eq!(engine.beam_span_start(&chars), 1);
+ 
+     engine.process_key(&press_key(Keysym::SPACE));
+     open_model_view(&mut engine);
+@@ -1002,29 +1002,13 @@ fn test_filtered_view_aux_shows_the_input_mode() {
+ }
+ 
+ #[test]
+-fn test_ctrl_j_narrows_the_window_without_leaving_the_conversion() {
+-    // Ctrl+J splits at the caret while the conversion is on screen: the
+-    // window shrinks to the text after the break and the source filter
+-    // survives the rebuild.
+-    let mut engine = InputMethodEngine::new();
+-    for ch in ['a', 'i', 'u', 'e'] {
+-        engine.process_key(&press(ch));
+-    }
+-    engine.process_key(&press_key(Keysym::SPACE));
+-    let result = engine.process_key(&press_ctrl(Keysym::KEY_I));
+-    assert!(last_aux_text(&result).expect("aux").contains("[変換:🤖]"));
+-
+-    // A break at the end of the reading arms the next chunk; one at the
+-    // caret after moving would split. Here the caret sits at the end, so
+-    // the break lands there and the conversion is rebuilt in place.
++fn test_ctrl_j_leaves_conversion_without_committing() {
++    let mut engine = engine_in_conversion();
+     let result = engine.process_key(&press_ctrl(Keysym::KEY_J));
+     assert!(result.consumed);
+-    assert_eq!(engine.chunk_breaks, vec![4]);
+-    assert!(matches!(engine.state(), InputState::Conversion { .. }));
+-    assert!(
+-        last_aux_text(&result).expect("aux").contains("[変換:🤖]"),
+-        "the filter must survive the rebuild"
+-    );
++    assert!(matches!(engine.state(), InputState::Composing { .. }));
++    assert!(result.actions.iter().any(|a| matches!(a, EngineAction::ShowCandidates(_))));
++    assert!(!result.actions.iter().any(|a| matches!(a, EngineAction::Commit(_))));
+ }
+ 
+ #[test]
+diff --git a/karukan-im/core/src/core/engine/tests/version.rs b/karukan-im/core/src/core/engine/tests/version.rs
+index 8a6179e1aca7831a2567c8587af562f545a44bf5..b904e484968a1f9b212710d7a2b29493cf4e2515 100644
+--- a/karukan-im/core/src/core/engine/tests/version.rs
++++ b/karukan-im/core/src/core/engine/tests/version.rs
+@@ -18,6 +18,15 @@ fn version_text() -> String {
+     format!("Karukan-{}", karukan_engine::VERSION)
+ }
+ 
++#[test]
++fn version_includes_custom_patch_number() {
++    let marker = format!(" ynpatch-v{}", karukan_engine::CUSTOM_VERSION);
++    assert!(karukan_engine::VERSION.ends_with(&marker));
++    assert_eq!(karukan_engine::VERSION.matches(" ynpatch-v").count(), 1);
++    assert!(version_text().starts_with("Karukan-"));
++    assert!(version_text().ends_with(&marker));
++}
++
+ #[test]
+ fn version_reading_surfaces_the_build() {
+     for reading in ["ばーじょん", "ゔぁーじょん"] {
+diff --git a/karukan-im/core/src/core/engine/tests/width.rs b/karukan-im/core/src/core/engine/tests/width.rs
+index 2ef0d4e95d294c3a345efd6ef362b293ecf03bad..6598a57e0407008e57d7986948813498e5ac096b 100644
+--- a/karukan-im/core/src/core/engine/tests/width.rs
++++ b/karukan-im/core/src/core/engine/tests/width.rs
+@@ -116,6 +116,7 @@ fn model_output_is_settled_too() {
+             ..WidthRules::default()
+         },
+         live_conversion: true,
++        exclude_ff00_fffd: false,
+         ..EngineConfig::default()
+     });
+     engine.converters.kanji = None;
+@@ -128,16 +129,14 @@ fn model_output_is_settled_too() {
+ }
+ 
+ #[test]
+-fn the_shipped_default_makes_kana_input_full_width() {
+-    // config/default.toml, end to end: typing in kana mode comes out
+-    // full-width, and the same keys in alphabet mode come out as typed.
++fn the_shipped_default_makes_ascii_symbols_half_width() {
++    // Shipped defaults keep ASCII symbols and digits half-width in kana mode.
+     let mut engine = engine_on_shipped_defaults();
+ 
+     let result = type_keys(&mut engine, "(a)");
+-    assert_eq!(shown_preedit(&result).as_deref(), Some("（あ）"));
++    assert_eq!(shown_preedit(&result).as_deref(), Some("(あ)"));
+ 
+-    // Digits are the exception: nothing here remembers a width the user
+-    // picked, so a full-width default would be one they cannot take back.
++    // Digits also remain half-width.
+     engine.process_key(&press_key(Keysym::ESCAPE));
+     let result = type_keys(&mut engine, "123");
+     assert_eq!(shown_preedit(&result).as_deref(), Some("123"));
+@@ -157,6 +156,8 @@ fn rewriter_variants_keep_their_own_width() {
+         ..WidthRules::default()
+     });
+ 
++    // This test checks the unfiltered rewriter choices.
++    engine.config.exclude_ff00_fffd = false;
+     type_keys(&mut engine, "@");
+     let result = engine.process_key(&press_key(Keysym::SPACE));
+     let candidates = shown_candidates(&result);
+@@ -176,6 +177,9 @@ fn folding_a_variant_into_its_twin_drops_the_duplicate() {
+         digit: Width::Full,
+         ..WidthRules::default()
+     });
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    engine.config.exclude_ff00_fffd = false;
+ 
+     type_keys(&mut engine, "1");
+     let result = engine.process_key(&press_key(Keysym::SPACE));
+@@ -201,6 +205,9 @@ fn dictionary_surfaces_keep_the_width_they_were_written_at() {
+         digit: Width::Half,
+         ..WidthRules::default()
+     });
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    engine.config.exclude_ff00_fffd = false;
+     engine.converters.kanji = None;
+     engine.dicts.system = Some(std::sync::Arc::new(dict_from_json(
+         r#"[{"reading":"かぶ","candidates":[{"surface":"Yahoo!","score":1.0}]}]"#,
+@@ -292,6 +299,9 @@ fn picking_a_width_variant_commits_that_width() {
+     // The candidate the user picked *is* the width they asked for. A second
+     // pass on commit would fold `＜＞１２３４` back to `＜＞1234`.
+     let mut engine = engine_on_shipped_defaults();
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    engine.config.exclude_ff00_fffd = false;
+     engine.converters.kanji = None;
+ 
+     type_keys(&mut engine, "<>1234");
+@@ -309,9 +319,16 @@ fn picking_a_width_variant_commits_that_width() {
+ #[test]
+ fn the_configured_form_and_both_widths_are_all_offered() {
+     // Whatever the setting is, the user can reach the other forms from the
+-    // list: `<>1234` shows as `＜＞1234` under the default (symbols full,
+-    // digits half), with the all-full and all-half patterns alongside.
+-    let mut engine = engine_on_shipped_defaults();
++    // list: `<>1234` shows as `＜＞1234` when symbols are full-width
++    // and digits are half-width, with all-full and all-half patterns alongside.
++    let mut engine = engine_with_width(WidthRules {
++        ascii_symbol: Width::Full,
++        digit: Width::Half,
++        ..WidthRules::default()
++    });
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    engine.config.exclude_ff00_fffd = false;
+     engine.converters.kanji = None;
+ 
+     type_keys(&mut engine, "<>1234");
+@@ -335,7 +352,10 @@ fn a_settled_symbol_keeps_its_width_when_alphabet_input_starts() {
+     // Shift+A switches the rest of the word to direct input, where the
+     // width rules do not apply. What was typed before it is already
+     // settled, and stays that way.
+-    let mut engine = engine_on_shipped_defaults();
++    let mut engine = engine_with_width(WidthRules {
++        ascii_symbol: Width::Full,
++        ..WidthRules::default()
++    });
+     engine.converters.kanji = None;
+ 
+     engine.process_key(&press('('));
+@@ -363,3 +383,159 @@ fn model_output_spaces_follow_the_space_setting() {
+     let result = engine.process_key(&press_key(Keysym::RETURN));
+     assert_eq!(committed(&result).as_deref(), Some("亜　井"));
+ }
++
++// Filter for the entire U+FF00..=U+FFFD range (enabled by default in v16).
++#[test]
++fn ff00_fffd_filter_includes_both_endpoints_and_no_neighbors() {
++    let engine = InputMethodEngine::new();
++    assert!(engine.config.exclude_ff00_fffd);
++    for codepoint in 0xFF00..=0xFFFD {
++        let ch = char::from_u32(codepoint).unwrap();
++        assert!(engine.excludes_ff00_fffd(&format!("日本{ch}語")));
++    }
++    for text in ["\u{FEFF}", "\u{FFFE}", "\u{FFFF}", "漢字", "ひらがな",
++                 "カタカナ", "A1!", "、。・「」", "　", "😀"] {
++        assert!(!engine.excludes_ff00_fffd(text), "{text:?}");
++    }
++}
++
++#[test]
++fn ff00_fffd_filter_removes_mixed_candidates_from_every_source() {
++    let mut engine = InputMethodEngine::new();
++    engine.config.exclude_fullwidth_alphanumeric = false;
++    engine.config.exclude_halfwidth_katakana = false;
++    for enabled in [true, false] {
++        engine.config.exclude_ff00_fffd = enabled;
++        // U+FFFD is not changed by width settlement.
++        for source in [
++            CandidateSource::UserDictionary,
++            CandidateSource::Dictionary,
++            CandidateSource::Learning,
++            CandidateSource::Model,
++            CandidateSource::Rewriter,
++            CandidateSource::Fallback,
++            CandidateSource::Date,
++            CandidateSource::Version,
++            CandidateSource::Command,
++        ] {
++            let mut forbidden = Candidate::with_reading("日本\u{FFFD}語", "にほんご");
++            forbidden.source = Some(source);
++            let mut safe = Candidate::with_reading("日本語", "にほんご");
++            safe.source = Some(source);
++            // The filter concerns the output, not the candidate description.
++            safe.description = Some("説明：日本語".to_string());
++            let list = engine.settle_candidates(vec![forbidden, safe]);
++            let texts: Vec<&str> = list.candidates().iter().map(|c| c.text.as_str()).collect();
++            assert_eq!(texts, if enabled { vec!["日本語"] } else { vec!["日本\u{FFFD}語", "日本語"] });
++        }
++    }
++}
++
++#[test]
++fn ff00_fffd_filter_keeps_valid_dictionary_candidates_and_learning_history() {
++    let mut engine = engine_with_learned("あい", "学習\u{FFFD}");
++    assert!(engine.config.exclude_ff00_fffd);
++    engine.dicts.user = Some(std::sync::Arc::new(dict_from_json(
++        r#"
++        [{"reading":"あい","candidates":[
++            {"surface":"愛！","score":1.0},
++            {"surface":"愛","score":2.0}
++        ]}]
++        "#,
++    )));
++    engine.dicts.system = Some(std::sync::Arc::new(dict_from_json(
++        r#"[{"reading":"あい","candidates":[{"surface":"ｱｲ","score":1.0},{"surface":"藍","score":2.0}]}]"#,
++    )));
++    let result = type_keys(&mut engine, "ai");
++    let suggestions = shown_candidates(&result);
++    assert!(suggestions.iter().any(|s| s == "愛"));
++    assert!(suggestions.iter().all(|s| !engine.excludes_ff00_fffd(s)));
++
++    let result = engine.process_key(&press_key(Keysym::SPACE));
++    let list = shown_candidates(&result);
++    assert!(list.iter().any(|s| s == "愛"));
++    assert!(list.iter().any(|s| s == "藍"));
++    assert!(list.iter().all(|s| !engine.excludes_ff00_fffd(s)));
++
++    // A suppressed learning entry remains stored; the filter never deletes it.
++    assert!(engine.learning.as_ref().unwrap().lookup("あい").iter()
++        .any(|(s, _)| s == "学習\u{FFFD}"));
++}
++
++#[test]
++fn ff00_fffd_filter_preserves_explicit_character_type_conversion() {
++    let mut engine = InputMethodEngine::new();
++    engine.config.exclude_ff00_fffd = true;
++    type_keys(&mut engine, "ai");
++    engine.process_key(&press_key(Keysym::F8));
++    assert_eq!(engine.preedit().map(|p| p.text()), Some("ｱｲ"));
++    engine.process_key(&press_key(Keysym::F9));
++    assert_eq!(engine.preedit().map(|p| p.text()), Some("ａｉ"));
++}
++
++#[test]
++fn ff00_fffd_filter_checks_model_candidate_after_width_settlement() {
++    let mut engine = engine_with_width(WidthRules {
++        ascii_symbol: Width::Half,
++        ..WidthRules::default()
++    });
++    engine.config.exclude_ff00_fffd = true;
++    let mut model = Candidate::with_reading("愛！", "あい");
++    model.source = Some(CandidateSource::Model);
++    let mut dictionary = Candidate::with_reading("愛！", "あい");
++    dictionary.source = Some(CandidateSource::Dictionary);
++
++    // Model-generated full-width punctuation is normalized by the width
++    // rules before filtering; dictionary spelling is not rewritten.
++    let list = engine.settle_candidates(vec![dictionary, model]);
++    assert_eq!(list.candidates().len(), 1);
++    assert_eq!(list.candidates()[0].text, "愛!");
++}
++
++#[test]
++fn ff00_fffd_filter_suppresses_live_conversion_and_uses_safe_alternative() {
++    for (texts, expected) in [
++        (vec!["愛\u{FFFD}"], "あい"),
++        (vec!["愛\u{FFFD}", "藍"], "藍"),
++    ] {
++        let mut engine = make_live_conversion_engine();
++        engine.config.exclude_ff00_fffd = true;
++        seed_model_cache(&mut engine, "アイ", "", &texts);
++        let result = type_keys(&mut engine, "ai");
++        assert_eq!(shown_preedit(&result).as_deref(), Some(expected));
++        assert!(shown_candidates(&result).iter().all(|s| !engine.excludes_ff00_fffd(s)));
++        assert_eq!(engine.commit(), expected);
++    }
++}
++
++#[test]
++fn ff00_fffd_filter_suppresses_partial_conversion_without_consuming_suffix() {
++    for use_space in [false, true] {
++        let mut engine = engine_with_learned("あい", "愛\u{FFFD}");
++        engine.config.exclude_ff00_fffd = true;
++        seed_model_cache(&mut engine, "アイ", "", &["愛\u{FFFD}", "藍"]);
++        type_keys(&mut engine, "aiue");
++        engine.process_key(&press_key(Keysym::LEFT));
++        engine.process_key(&press_key(Keysym::LEFT));
++        let key = if use_space { press_key(Keysym::SPACE) } else { press_ctrl(Keysym::KEY_J) };
++        let result = engine.process_key(&key);
++        assert_eq!(engine.input_buf.display(), "藍うえ");
++        let list = shown_candidates(&result);
++        assert!(list.iter().any(|s| s == "藍"));
++        assert!(list.iter().all(|s| !engine.excludes_ff00_fffd(s)));
++        engine.process_key(&press_key(Keysym::ESCAPE));
++        assert_eq!(engine.input_buf.display(), "あいうえ");
++    }
++}
++
++#[test]
++fn ff00_fffd_filter_does_not_change_direct_input_width() {
++    let mut engine = engine_with_width(WidthRules {
++        ascii_symbol: Width::Full,
++        ..WidthRules::default()
++    });
++    engine.config.exclude_ff00_fffd = true;
++    type_keys(&mut engine, "(a)");
++    assert_eq!(engine.preedit().map(|p| p.text()), Some("（あ）"));
++    assert_eq!(engine.commit(), "（あ）");
++}
+diff --git a/karukan-im/core/src/core/engine/transliterate.rs b/karukan-im/core/src/core/engine/transliterate.rs
+index 49d4555f98db546008020f93188874c3b72e056b..6d792993e709b823e67fcc930666ca414b1368f4 100644
+--- a/karukan-im/core/src/core/engine/transliterate.rs
++++ b/karukan-im/core/src/core/engine/transliterate.rs
+@@ -175,7 +175,7 @@ impl InputMethodEngine {
+             row.source = Some(form.source());
+             row.description = Some(form.description().to_string());
+         }
+-        let mut candidates = self.settle_candidates(rows);
++        let mut candidates = self.settle_candidates_with_filter(rows, false);
+         if let Some(index) = candidates
+             .candidates()
+             .iter()
+diff --git a/karukan-im/core/src/core/engine/types.rs b/karukan-im/core/src/core/engine/types.rs
+index 4124c83e967e5399ecbfb9fa6462325a46a955c8..471bf70e3e29cbe53945177f763c37d9ddef0e4e 100644
+--- a/karukan-im/core/src/core/engine/types.rs
++++ b/karukan-im/core/src/core/engine/types.rs
+@@ -71,6 +71,9 @@ pub(in crate::core) struct SurroundingContext {
+ /// Configuration for the IME engine
+ #[derive(Debug, Clone)]
+ pub struct EngineConfig {
++    pub exclude_fullwidth_alphanumeric: bool,
++    pub exclude_halfwidth_katakana: bool,
++    pub exclude_ff00_fffd: bool,
+     /// Number of conversion candidates for explicit conversion (Space key)
+     pub num_candidates: usize,
+     /// Maximum context length to display
+@@ -134,6 +137,9 @@ impl EngineConfig {
+     pub fn from_settings(settings: &crate::config::Settings) -> Self {
+         Self {
+             num_candidates: settings.conversion.num_candidates,
++            exclude_fullwidth_alphanumeric: settings.conversion.exclude_fullwidth_alphanumeric,
++            exclude_halfwidth_katakana: settings.conversion.exclude_halfwidth_katakana,
++            exclude_ff00_fffd: settings.conversion.exclude_ff00_fffd,
+             display_context_chars: 10,
+             context_chars: if settings.conversion.use_context {
+                 settings.conversion.context_chars
+@@ -165,6 +171,9 @@ impl EngineConfig {
+ impl Default for EngineConfig {
+     fn default() -> Self {
+         Self {
++            exclude_fullwidth_alphanumeric: true,
++            exclude_halfwidth_katakana: true,
++            exclude_ff00_fffd: true,
+             num_candidates: 3, // Space conversion: beam search with 3 candidates
+             display_context_chars: 10,
+             context_chars: 10,
+diff --git a/karukan-im/fcitx5/README.md b/karukan-im/fcitx5/README.md
+index d22347776d766a76f6efb51e1474d5febaaecf0b..010c26268a9567787c4dc0ccdee559367e85db4d 100644
+--- a/karukan-im/fcitx5/README.md
++++ b/karukan-im/fcitx5/README.md
+@@ -8,7 +8,7 @@ Linux向け日本語IME（fcitx5アドオン）。[karukan-im](../core/) エン
+ 
+ #### パッケージ作成者の方へ
+ 
+-バージョンはリポジトリ直下の `Cargo.toml` の `[workspace.package] version` が唯一の正です。git のチェックアウトからビルドするとコミットが付き（`0.1.0+g1396bb2`）、tarball からビルドすると `0.1.0` だけになります。環境変数 `KARUKAN_VERSION` を設定すると、その文字列がそのまま使われます。この値は「ばーじょん」の変換候補と、起動時のログに出ます。
++上流のバージョンはリポジトリ直下の `Cargo.toml` の `[workspace.package] version`、カスタム版番号は `karukan-engine/CUSTOM_VERSION` で管理します。git のチェックアウト・tarball ともに `0.1.0 ynpatch-v16` の形式になります。Gitコミットは診断用の起動ログに別途出力します。環境変数 `KARUKAN_VERSION` を指定してもカスタム版番号は付きます。この値は「ばーじょん」の変換候補と起動ログに出ます。fcitx5-diagnose が参照するアドオン設定の Version にも番号を追加します（例：`0.1.0.16`）。
+ 
+ ```bash
+ KARUKAN_VERSION=0.1.0-1.6 cargo build --release -p karukan-fcitx5
+@@ -117,6 +117,22 @@ I2026-02-24 22:57:54.252982 addonmanager.cpp:195] Loaded addon karukan
+ >
+ > ダウンロードが完了するまではモデルによる変換が使えず、かな入力と辞書変換のみで動作します。完了すると自動でモデル変換が有効になります。2回目以降はキャッシュ済みのモデルが使われるため、すぐに使えます。
+ 
++## ユーザー辞書編集
++
++Karukanを入力メソッドとして選択している状態で、fcitx5のステータスメニューから
++「ユーザー辞書を開く...」を選ぶと、既定のテキストファイル用アプリで
++`user_dict.txt` が開きます。Linuxのデスクトップ環境に `xdg-open`
++（通常は `xdg-utils` パッケージ）が必要です。
++
++既定のファイル: `~/.local/share/karukan-im/user_dicts/user_dict.txt`
++（`XDG_DATA_HOME` が設定されているときはその下の `karukan-im/user_dicts/`）。
++
++ファイルが存在しない場合のみテンプレートを作成します。他の辞書は編集せず、
++従来どおり読み込みます。UTF-8のMozc形式（読み・単語・品詞をタブ区切り）で保存し、
++「辞書を再読み込み」を選んでください。学習履歴とモデルを保持したまま、
++各入力コンテキストの次の未確定入力開始時に新しい辞書が反映されます。
++編集中の文字列や候補は途中で破棄しません。大きな辞書の再読み込みには時間がかかることがあります。
++
+ ## Surrounding Text
+ 
+ エディタからカーソル位置周辺のテキストを取得し、変換精度を向上させます。
+diff --git a/karukan-im/fcitx5/fcitx5-addon/CMakeLists.txt b/karukan-im/fcitx5/fcitx5-addon/CMakeLists.txt
+index 3f62a031ac86be5eb8484596cc79f7c6b9773d3b..e20e17c37c64732a08a70dcc49ee4e0a5d995036 100644
+--- a/karukan-im/fcitx5/fcitx5-addon/CMakeLists.txt
++++ b/karukan-im/fcitx5/fcitx5-addon/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ cmake_minimum_required(VERSION 3.16)
+ 
+-# The version lives once, in the workspace Cargo.toml. Reconfigure when it
+-# changes, so an existing build directory picks up a new version too.
++# The upstream version lives in Cargo.toml and the custom patch number in
++# karukan-engine/CUSTOM_VERSION. Reconfigure when either changes.
+ set(KARUKAN_CARGO_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../../Cargo.toml")
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${KARUKAN_CARGO_MANIFEST}")
+ file(READ "${KARUKAN_CARGO_MANIFEST}" KARUKAN_CARGO_TOML)
+@@ -10,6 +10,14 @@ if(NOT KARUKAN_CARGO_TOML MATCHES "\nversion = \"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
+ endif()
+ set(KARUKAN_VERSION "${CMAKE_MATCH_1}")
+ 
++set(KARUKAN_CUSTOM_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../karukan-engine/CUSTOM_VERSION")
++set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${KARUKAN_CUSTOM_VERSION_FILE}")
++file(READ "${KARUKAN_CUSTOM_VERSION_FILE}" KARUKAN_CUSTOM_VERSION)
++string(STRIP "${KARUKAN_CUSTOM_VERSION}" KARUKAN_CUSTOM_VERSION)
++if(NOT KARUKAN_CUSTOM_VERSION MATCHES "^[1-9][0-9]*$")
++    message(FATAL_ERROR "CUSTOM_VERSION must contain a positive decimal integer")
++endif()
++
+ project(fcitx5-karukan VERSION ${KARUKAN_VERSION})
+ 
+ 
+diff --git a/karukan-im/fcitx5/fcitx5-addon/karukan-addon.conf.in b/karukan-im/fcitx5/fcitx5-addon/karukan-addon.conf.in
+index 30c5015d2e34070e1be6fdf5913738884e08838d..b98872551d85b985bd58f6803f636a3cc3de08ab 100644
+--- a/karukan-im/fcitx5/fcitx5-addon/karukan-addon.conf.in
++++ b/karukan-im/fcitx5/fcitx5-addon/karukan-addon.conf.in
+@@ -5,4 +5,4 @@ Library=karukan
+ Type=SharedLibrary
+ OnDemand=True
+ Configurable=True
+-Version=@PROJECT_VERSION@
++Version=@PROJECT_VERSION@.@KARUKAN_CUSTOM_VERSION@
+diff --git a/karukan-im/fcitx5/fcitx5-addon/src/karukan.cpp b/karukan-im/fcitx5/fcitx5-addon/src/karukan.cpp
+index 70b88e6eef0882b2d63269fd5bc1de0f7f67f45f..5db319d428808670ac7742013e78434dd2a7e8aa 100644
+--- a/karukan-im/fcitx5/fcitx5-addon/src/karukan.cpp
++++ b/karukan-im/fcitx5/fcitx5-addon/src/karukan.cpp
+@@ -8,6 +8,8 @@
+ #include <fcitx-utils/key.h>
+ #include <fcitx-utils/utf8.h>
+ #include <fcitx/inputpanel.h>
++#include <fcitx/statusarea.h>
++#include <fcitx/userinterfacemanager.h>
+ #include <xkbcommon/xkbcommon-keysyms.h>
+ 
+ namespace fcitx {
+@@ -268,6 +270,22 @@ KarukanEngine::KarukanEngine(Instance* instance)
+     : instance_(instance),
+       factory_([this](InputContext& ic) { return new KarukanState(this, &ic); }) {
+     instance_->inputContextManager().registerProperty("karukanState", &factory_);
++
++    openDictionaryAction_.setShortText("ユーザー辞書を開く...");
++    openDictionaryAction_.setIcon("document-edit");
++    openDictionaryAction_.connect<SimpleAction::Activated>([](InputContext*) {
++        karukan_open_user_dictionary();
++    });
++    instance_->userInterfaceManager().registerAction(
++        "karukan-open-user-dictionary", &openDictionaryAction_);
++
++    reloadDictionaryAction_.setShortText("辞書を再読み込み");
++    reloadDictionaryAction_.setIcon("view-refresh");
++    reloadDictionaryAction_.connect<SimpleAction::Activated>([](InputContext*) {
++        karukan_reload_user_dictionaries();
++    });
++    instance_->userInterfaceManager().registerAction(
++        "karukan-reload-user-dictionaries", &reloadDictionaryAction_);
+ }
+ 
+ KarukanEngine::~KarukanEngine() = default;
+@@ -294,6 +312,8 @@ void KarukanEngine::activate(const InputMethodEntry& entry, InputContextEvent& e
+     FCITX_UNUSED(entry);
+ 
+     auto* ic = event.inputContext();
++    ic->statusArea().addAction(StatusGroup::InputMethod, &openDictionaryAction_);
++    ic->statusArea().addAction(StatusGroup::InputMethod, &reloadDictionaryAction_);
+     auto* state = ic->propertyFor(&factory_);
+ 
+     // Capture surrounding text on activation for accurate context.
+diff --git a/karukan-im/fcitx5/fcitx5-addon/src/karukan.h b/karukan-im/fcitx5/fcitx5-addon/src/karukan.h
+index 2114ce28e85b1da811dee70b4728a0de427ad71d..082a509f1dae59e5c464df39e953d6b9266e9bb7 100644
+--- a/karukan-im/fcitx5/fcitx5-addon/src/karukan.h
++++ b/karukan-im/fcitx5/fcitx5-addon/src/karukan.h
+@@ -5,6 +5,7 @@
+ #ifndef FCITX5_KARUKAN_KARUKAN_H
+ #define FCITX5_KARUKAN_KARUKAN_H
+ 
++#include <fcitx/action.h>
+ #include <fcitx/addonfactory.h>
+ #include <fcitx/addonmanager.h>
+ #include <fcitx/candidatelist.h>
+@@ -79,6 +80,8 @@ public:
+ private:
+     Instance* instance_;
+     FactoryFor<KarukanState> factory_;
++    SimpleAction openDictionaryAction_;
++    SimpleAction reloadDictionaryAction_;
+ };
+ 
+ class KarukanEngineFactory : public AddonFactory {
+diff --git a/karukan-im/fcitx5/include/karukan.h b/karukan-im/fcitx5/include/karukan.h
+index fd8c6e62677daf7a8cdef632a49341573fa73f7f..968332fd3a78db0f3fdfa20c52e63721b8f83c94 100644
+--- a/karukan-im/fcitx5/include/karukan.h
++++ b/karukan-im/fcitx5/include/karukan.h
+@@ -31,6 +31,12 @@ KarukanEngine* karukan_engine_new(void);
+  */
+ int karukan_engine_init(KarukanEngine* engine);
+ 
++/* Open/create user_dict.txt using the desktop file handler. */
++int karukan_open_user_dictionary(void);
++
++/* Reload user dictionaries for subsequent compositions in all contexts. */
++int karukan_reload_user_dictionaries(void);
++
+ /*
+  * Destroy a Karukan engine instance and free its resources.
+  */
+diff --git a/karukan-im/fcitx5/src/ffi/input.rs b/karukan-im/fcitx5/src/ffi/input.rs
+index 80367490c0e98c9d09b94ff2647296183092a1d0..389a43d4d5872349efcf76961d387d694a54d0c0 100644
+--- a/karukan-im/fcitx5/src/ffi/input.rs
++++ b/karukan-im/fcitx5/src/ffi/input.rs
+@@ -17,6 +17,9 @@ pub extern "C" fn karukan_engine_process_key(
+ ) -> c_int {
+     let engine = ffi_mut!(engine, 0);
+     engine.clear_flags();
++    if engine.dictionary_initialized && is_release == 0 {
++        engine.engine.sync_cached_user_dictionaries();
++    }
+ 
+     let modifiers = KeyModifiers::from_modifier_state(state);
+     let key_event = KeyEvent::new(Keysym(keysym), modifiers, is_release == 0);
+diff --git a/karukan-im/fcitx5/src/ffi/lifecycle.rs b/karukan-im/fcitx5/src/ffi/lifecycle.rs
+index 59f9b23552b7392840182642fee2d6d12335933e..9f27453a28bba7b62257bcddfa3410e390df5777 100644
+--- a/karukan-im/fcitx5/src/ffi/lifecycle.rs
++++ b/karukan-im/fcitx5/src/ffi/lifecycle.rs
+@@ -19,7 +19,10 @@ pub extern "C" fn karukan_engine_new() -> *mut KarukanEngine {
+ pub extern "C" fn karukan_engine_init(engine: *mut KarukanEngine) -> c_int {
+     let engine = ffi_mut!(engine, -1);
+     match engine.engine.init_from_settings(&engine.settings) {
+-        Ok(()) => 0,
++        Ok(()) => {
++            engine.dictionary_initialized = true;
++            0
++        }
+         Err(e) => {
+             tracing::error!("Karukan init failed: {:#}", e);
+             -1
+@@ -39,3 +42,52 @@ pub extern "C" fn karukan_engine_free(engine: *mut KarukanEngine) {
+         }
+     }
+ }
++
++/// Open only user_dict.txt in the desktop's registered text editor.
++#[unsafe(no_mangle)]
++pub extern "C" fn karukan_open_user_dictionary() -> c_int {
++    use karukan_im::config::Settings;
++
++    init_logging();
++    let path = match Settings::ensure_user_dictionary_file() {
++        Ok(path) => path,
++        Err(e) => {
++            tracing::error!("Could not create user dictionary: {e:#}");
++            return -1;
++        }
++    };
++    // No shell interpolation and no blocking wait in the fcitx event loop.
++    // The worker reaps the child, including on xdg-open failure.
++    match std::thread::Builder::new()
++        .name("karukan-dict-editor".to_string())
++        .spawn(move || {
++            match std::process::Command::new("xdg-open").arg(&path).status() {
++                Ok(status) if status.success() => {}
++                Ok(status) => tracing::error!("xdg-open failed: {status}"),
++                Err(e) => tracing::error!("Could not launch xdg-open: {e}"),
++            }
++        })
++    {
++        Ok(_) => 0,
++        Err(e) => {
++            tracing::error!("Could not start user dictionary editor: {e}");
++            -1
++        }
++    }
++}
++
++/// Refresh the shared dictionary snapshot, without restarting fcitx or the
++/// neural models. All initialized engines adopt it as their next input starts.
++#[unsafe(no_mangle)]
++pub extern "C" fn karukan_reload_user_dictionaries() -> c_int {
++    use karukan_im::core::engine::InputMethodEngine;
++
++    init_logging();
++    match InputMethodEngine::reload_cached_user_dictionaries() {
++        Ok(()) => 0,
++        Err(e) => {
++            tracing::error!("Could not reload user dictionaries: {e:#}");
++            -1
++        }
++    }
++}
+diff --git a/karukan-im/fcitx5/src/ffi/mod.rs b/karukan-im/fcitx5/src/ffi/mod.rs
+index a25e631cc58b43ec7d619244b858fd103aea9276..60fec1fbe6708322f2e135934f7295f5e6aae917 100644
+--- a/karukan-im/fcitx5/src/ffi/mod.rs
++++ b/karukan-im/fcitx5/src/ffi/mod.rs
+@@ -101,6 +101,7 @@ struct AuxCache {
+ pub struct KarukanEngine {
+     engine: InputMethodEngine,
+     settings: Settings,
++    dictionary_initialized: bool,
+     preedit: PreeditCache,
+     candidates: CandidateCache,
+     commit: CommitCache,
+@@ -122,6 +123,7 @@ impl KarukanEngine {
+         Self {
+             engine,
+             settings,
++            dictionary_initialized: false,
+             preedit: PreeditCache::default(),
+             candidates: CandidateCache::default(),
+             commit: CommitCache::default(),
+diff --git a/karukan-im/macos/Makefile b/karukan-im/macos/Makefile
+index cf115a1d541db37443601130f4a11cc2d350d2ec..1bdc1e6df246f4ce5e0bf24bc374176e739538bb 100644
+--- a/karukan-im/macos/Makefile
++++ b/karukan-im/macos/Makefile
+@@ -5,10 +5,13 @@ CARGO_MANIFEST = ../../Cargo.toml
+ CARGO_TARGET = ../../target
+ DATA_DIR = $(HOME)/Library/Application Support/com.karukan.karukan-im
+ DICT_URL = https://github.com/togatoga/karukan/releases/latest/download/dict.tgz
+-# The version lives once, in the workspace Cargo.toml.
++# The upstream version lives in Cargo.toml; the custom patch number lives
++# in karukan-engine/CUSTOM_VERSION.
+ VERSION := $(shell sed -n 's/^version = "\([0-9.]*\)"$$/\1/p' $(CARGO_MANIFEST) | head -n 1)
+ 
+-.PHONY: all build build-universal bundle install install-dict install-models test fmt lint clean
++override CUSTOM_VERSION := $(strip $(shell cat ../../karukan-engine/CUSTOM_VERSION))
++
++.PHONY: all build build-universal bundle install install-dict install-models test fmt lint clean pkg uninstall
+ 
+ all: build
+ 
+@@ -43,6 +46,8 @@ bundle: build
+ 	mkdir -p $(APP)/Contents/Resources
+ 	cp Info.plist $(APP)/Contents/
+ 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(APP)/Contents/Info.plist
++	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(CUSTOM_VERSION)" $(APP)/Contents/Info.plist
++	/usr/libexec/PlistBuddy -c "Add :KarukanCustomVersion string ynpatch-v$(CUSTOM_VERSION)" $(APP)/Contents/Info.plist
+ 	cp .build/release/KarukanIME $(APP)/Contents/MacOS/
+ 	cp $(CARGO_TARGET)/release/karukan-imserver $(APP)/Contents/MacOS/
+ 	cp -r resources/* $(APP)/Contents/Resources/
+@@ -80,6 +85,12 @@ install: bundle install-dict install-models
+ 	@echo "Installed to $(INSTALL_DIR)/Karukan.app"
+ 	@echo "First install: log out and back in, then add Karukan in System Settings > Keyboard > Input Sources."
+ 
++pkg:
++	bash ./build-karukan-pkg.sh
++
++uninstall:
++	bash ./uninstall-karukan.sh
++
+ fmt:
+ 	swift-format format -ri Sources/ Tests/
+ 
+diff --git a/karukan-im/macos/README.md b/karukan-im/macos/README.md
+index 3e03e0f40d851a14b0aaa5dc66047d78e47c090f..2f176b3c89de87a05940cf620ffca94bbfe9fa03 100644
+--- a/karukan-im/macos/README.md
++++ b/karukan-im/macos/README.md
+@@ -106,6 +106,19 @@ killall KarukanIME  # 起動中の場合は再起動して反映
+ 
+ [docs/key-bindings.md](../../docs/key-bindings.md) を参照してください（共通キーバインドに加えて、JISかな・英数キーや右⌘単独タップなどのmacOS固有キーをまとめています）。
+ 
++## バージョンの確認
++
++「ばーじょん」と入力して変換すると、現在動いているエンジンのバージョン（例：Karukan-0.1.0 ynpatch-v16）が候補に出ます。
++アプリとpkgにもカスタム版番号を記録します。インストール後の確認例：
++
++```bash
++"$HOME/Library/Input Methods/Karukan.app/Contents/MacOS/karukan-imserver" --version
++/usr/libexec/PlistBuddy -c 'Print :KarukanCustomVersion' "$HOME/Library/Input Methods/Karukan.app/Contents/Info.plist"
++pkgutil --pkg-info com.karukan.app-with-dicts
++```
++
++上流バージョンは維持し、`karukan-engine/CUSTOM_VERSION` の番号をアプリのビルド番号とpkgのバージョン（1.番号）に反映します。
++
+ ## 設定・データファイル
+ 
+ `directories`クレートのmacOS既定パスを使用します:
+@@ -117,6 +130,22 @@ killall KarukanIME  # 起動中の場合は再起動して反映
+ 
+ 設定項目は [docs/configuration.md](../../docs/configuration.md) を、辞書は [docs/dictionary.md](../../docs/dictionary.md) を参照してください。
+ 
++## ユーザー辞書編集
++
++Karukanの入力メニューにある「ユーザー辞書を開く...」は、常に
++`~/Library/Application Support/com.karukan.karukan-im/user_dicts/user_dict.txt`
++を開きます。ファイルが存在しない場合のみテンプレートを作成し、
++既存の辞書や他のファイルを上書きしません。
++
++編集・保存後、未確定文字列を確定またはキャンセルしてから
++「辞書を再読み込み」を選びます。エンジンサーバーを再起動して辞書を読み込みます。
++カスタムpkgの沖縄辞書も同じユーザー辞書ディレクトリ内の
++`okinawa_dict.bin` として読み込みます。同じディレクトリ内に
++旧名称 `okinawa-dic.bin` もある場合は新名称を優先します。
++旧バージョンの配置先 `~/.local/share/karukan-im/user_dicts/` は
++macOSでは読み込みません。旧ファイルは自動削除しないため、
++必要な場合は標準のユーザー辞書ディレクトリへ移してください。
++
+ ## デバッグ
+ 
+ - ログ: `~/Library/Logs/KarukanIME/karukan-ime.log`(Swift側NSLogとRust側tracingの両方)
+@@ -137,3 +166,44 @@ killall KarukanIME  # 起動中の場合は再起動して反映
+ ## 参考プロジェクト
+ 
+ - [mac-akaza](https://github.com/akaza-im/mac-akaza)
++
++
++### カスタム辞書同梱 pkg とアンインストール
++
++リポジトリ直下の `dicts/` に `dict.bin` と `okinawa_dict.bin` を用意し、
++`karukan-im/macos` で `make pkg` を実行してください。
++旧名称の `dicts/okinawa-dic.bin` しかない場合もビルドできますが、
++pkg内のファイル名とインストール先のファイル名は常に `okinawa_dict.bin` になります。
++両方ある場合は新名称の辞書が優先されます。
++`Karukan-with-dicts.pkg` が生成されます。ビルドには macOS、Swift、Rust が必要です。
++pkg はログインユーザーの `~/Library/Input Methods/Karukan.app` を配置した後、
++`~/Library/Application Support/com.karukan.karukan-im/dict.bin` と
++`~/Library/Application Support/com.karukan.karukan-im/user_dicts/okinawa_dict.bin` を上書き配置します。
++既存の設定・学習履歴は保持します。pkg のインストール処理自体は通信しませんが、
++ビルド時の依存取得や初回起動時のモデル取得は別途発生する場合があります。
++既存の `make install` は変更していません。
++
++アンインストール前に入力ソースを ABC 等に切り替えてください。
++`make uninstall` は本体のみ削除します。
++`bash uninstall-karukan.sh --full --system --dry-run` で完全削除対象を確認し、
++必要な場合のみ `--dry-run` を外してください。完全削除は設定・学習履歴・
++ユーザー辞書（標準ディレクトリおよび旧バージョンの配置先）を削除します。共有モデルキャッシュは保持します。
++
++
++### Experimental Metal inference (v11)
++
++In the existing `[conversion]` table of `config.toml`, set:
++
++```toml
++gpu_layers = 999
++gpu_fallback = true
++```
++
++Apple Silicon only. `0` (default) retains the v10 CPU-only device list;
++positive values request GPU offload, not proof that Metal is active.
++Restart KarukanIME and its server after changing settings.
++Fallback handles returned model-loading errors only, not crashes or
++inference failures. Existing verbose display can show inference latency.
++Compare CPU (0), partial offload (4), and full offload request (999).
++The existing build must include Metal support; verify GPU activity in
++Activity Monitor. No change to packaging or dictionaries.
+diff --git a/karukan-im/macos/Sources/KarukanIME/KarukanInputController.swift b/karukan-im/macos/Sources/KarukanIME/KarukanInputController.swift
+index 5483cae55f1b9aad8c7a007e92a56a244bfad64f..e8bf6f52659d65f6240989658a828fe20384eaa9 100644
+--- a/karukan-im/macos/Sources/KarukanIME/KarukanInputController.swift
++++ b/karukan-im/macos/Sources/KarukanIME/KarukanInputController.swift
+@@ -137,6 +137,65 @@ class KarukanInputController: IMKInputController {
+         }
+     }
+ 
++    // MARK: - Menu & User Dictionary
++
++    override func menu() -> NSMenu! {
++        let menu = NSMenu(title: "Karukan")
++        let openDictItem = NSMenuItem(
++            title: "ユーザー辞書を開く...",
++            action: #selector(openUserDictionary(_:)),
++            keyEquivalent: ""
++        )
++        openDictItem.target = self
++        menu.addItem(openDictItem)
++
++        let reloadItem = NSMenuItem(
++            title: "辞書を再読み込み",
++            action: #selector(reloadDictionary(_:)),
++            keyEquivalent: ""
++        )
++        reloadItem.target = self
++        menu.addItem(reloadItem)
++        return menu
++    }
++
++    override func showPreferences(_ sender: Any!) {
++        openUserDictionary(sender)
++    }
++
++    @objc func openUserDictionary(_ sender: Any?) {
++        let fileManager = FileManager.default
++        let userDictsDir = fileManager.homeDirectoryForCurrentUser.appendingPathComponent(
++            "Library/Application Support/com.karukan.karukan-im/user_dicts",
++            isDirectory: true
++        )
++        do {
++            try fileManager.createDirectory(at: userDictsDir, withIntermediateDirectories: true)
++            let defaultTxtURL = userDictsDir.appendingPathComponent("user_dict.txt")
++            if !fileManager.fileExists(atPath: defaultTxtURL.path) {
++                let template = "# 読み(ひらがな)<TAB>単語<TAB>品詞\n"
++                try Data(template.utf8).write(to: defaultTxtURL, options: .withoutOverwriting)
++            }
++            if !NSWorkspace.shared.open(defaultTxtURL) {
++                NSLog("KarukanIME: failed to launch user dictionary editor")
++            }
++        } catch {
++            NSLog("KarukanIME: failed to open user dictionary: \(error.localizedDescription)")
++        }
++    }
++
++    @objc func reloadDictionary(_ sender: Any?) {
++        // Do not discard an active composition when restarting the server.
++        guard !hasPreedit else {
++            NSSound.beep()
++            NSLog("KarukanIME: finish composition before reloading dictionaries")
++            return
++        }
++        Self.candidateWindow.hide()
++        NSLog("KarukanIME: manual reload requested — restarting karukan-imserver")
++        engineProcess.restart()
++    }
++
+     // MARK: - Applying engine actions
+ 
+     private func apply(actions: [EngineAction], client: any IMKTextInput) {
+@@ -260,7 +319,7 @@ class KarukanInputController: IMKInputController {
+ 
+         let attributed = NSMutableAttributedString(
+             string: text,
+-            attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
++            attributes: [.markedClauseSegment: 0, .underlineStyle: 0]
+         )
+         for attr in attributes {
+             guard let range = utf16Range(of: attr.start..<attr.end, in: text) else { continue }
+diff --git a/karukan-im/macos/build-karukan-pkg.sh b/karukan-im/macos/build-karukan-pkg.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..7770cc0d9205cd1a858380ee3a98c16c7d191fb8
+--- /dev/null
++++ b/karukan-im/macos/build-karukan-pkg.sh
+@@ -0,0 +1,63 @@
++#!/bin/bash
++set -euo pipefail
++cd "$(dirname "$0")"
++[[ $(uname -s) == Darwin && $EUID != 0 ]] || { echo "Run on macOS as login user"; exit 1; }
++# Prefer the new filename. Keep existing build setups usable by accepting
++# the old source name only when the new source does not exist.
++regional_source=../../dicts/okinawa_dict.bin
++if [[ ! -e "$regional_source" && ! -L "$regional_source" && -f ../../dicts/okinawa-dic.bin ]]; then
++  regional_source=../../dicts/okinawa-dic.bin
++  echo "Using legacy source $regional_source as okinawa_dict.bin"
++fi
++for f in ../../dicts/dict.bin "$regional_source"; do
++  [[ -f "$f" && -s "$f" ]] || { echo "Missing or empty $f"; exit 1; }
++done
++make bundle
++# Read the stamp from the built app so the package receipt matches it.
++custom_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' out/Karukan.app/Contents/Info.plist)
++[[ "$custom_version" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid custom bundle version"; exit 1; }
++tmp=$(mktemp -d)
++trap 'rm -rf "$tmp"' EXIT
++mkdir "$tmp/scripts"
++cp ../../dicts/dict.bin "$tmp/scripts/dict.bin"
++cp "$regional_source" "$tmp/scripts/okinawa_dict.bin"
++ditto -c -k --keepParent out/Karukan.app "$tmp/scripts/Karukan.zip"
++cat > "$tmp/scripts/postinstall" <<'POST'
++#!/bin/bash
++set -euo pipefail
++user=$(/usr/bin/stat -f %Su /dev/console)
++case "$user" in root|loginwindow|_mbsetupuser|"") exit 1;; esac
++home=$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory | /usr/bin/sed 's/^NFSHomeDirectory: //')
++[[ "$home" == /* && "$home" != / && -d "$home" ]]
++src=$(cd "$(dirname "$0")" && pwd)
++appdir="$home/Library/Input Methods"
++a="$home/Library/Application Support/com.karukan.karukan-im"
++b="$a/user_dicts"
++asuser() { /usr/bin/sudo -H -u "$user" "$@"; }
++asuser /bin/mkdir -p "$appdir" "$a" "$b"
++asuser /bin/bash -c '
++set -e
++t=$(mktemp -d "$1/.karukan.XXXXXX")
++trap "rm -rf \"$t\"" EXIT
++cat > "$t/app.zip"
++/usr/bin/ditto -x -k "$t/app.zip" "$t"
++test -x "$t/Karukan.app/Contents/MacOS/KarukanIME"
++/bin/rm -rf "$1/Karukan.app"
++/bin/mv "$t/Karukan.app" "$1/"
++' _ "$appdir" < "$src/Karukan.zip"
++for f in dict.bin okinawa_dict.bin; do
++  if [[ "$f" == dict.bin ]]; then dest="$a/$f"; else dest="$b/$f"; fi
++  asuser /bin/bash -c '
++set -e
++t=$(mktemp "$1.tmp.XXXXXX")
++trap "rm -f \"$t\"" EXIT
++cat > "$t"
++chmod 644 "$t"
++mv -f "$t" "$1"
++' _ "$dest" < "$src/$f"
++done
++asuser /usr/bin/killall KarukanIME 2>/dev/null || true
++POST
++chmod 755 "$tmp/scripts/postinstall"
++pkgbuild --nopayload --scripts "$tmp/scripts" --identifier com.karukan.app-with-dicts --version "1.$custom_version" "$PWD/Karukan-with-dicts.pkg"
++echo "Created $PWD/Karukan-with-dicts.pkg"
+diff --git a/karukan-im/macos/uninstall-karukan.sh b/karukan-im/macos/uninstall-karukan.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..7f5e8cc1505a55d54dd981393e29b16036a455bb
+--- /dev/null
++++ b/karukan-im/macos/uninstall-karukan.sh
+@@ -0,0 +1,70 @@
++#!/bin/bash
++# Karukan macOS uninstaller. Run as the logged-in user, not with sudo.
++set -euo pipefail
++[[ "$(uname -s)" == Darwin ]] || { echo "macOS only"; exit 1; }
++[[ "$EUID" != 0 ]] || { echo "Run without sudo."; exit 1; }
++full=0; dry=0; yes=0; system=0
++for arg in "$@"; do
++  case "$arg" in
++    --full) full=1;;
++    --dry-run) dry=1;;
++    --yes) yes=1;;
++    --system) system=1;;
++    --help|-h) echo "Usage: bash uninstall-karukan.sh [--full] [--system] [--dry-run] [--yes]"; exit 0;;
++    *) echo "Unknown option: $arg"; exit 2;;
++  esac
++done
++[[ -n "$HOME" && "$HOME" != / && -d "$HOME/Library" ]] || exit 1
++app="$HOME/Library/Input Methods/Karukan.app"
++data="$HOME/Library/Application Support/com.karukan.karukan-im"
++stage="/Library/Application Support/KarukanInstaller"
++receipts=(com.karukan.app-with-dicts dev.togatoga.inputmethod.Karukan.installer)
++# The standard user dictionaries are under $data; this is legacy cleanup only.
++legacy_user_dicts="$HOME/.local/share/karukan-im/user_dicts"
++echo "Switch to ABC or another input source and finish any pending composition first."
++echo "Remove: $app"
++if (( full )); then
++  echo "PERMANENTLY remove: $data (dictionary, settings, learning history)"
++  echo "PERMANENTLY remove: $legacy_user_dicts (legacy dictionary location)"
++else
++  echo "Preserve: $data"
++fi
++echo "Hugging Face model cache: preserved (shared with other applications)."
++if (( system )); then
++  echo "Remove shared installer staging and receipt: $stage / ${receipts[*]}"
++  echo "This affects the system-wide installer registration, not other users' home directories."
++else
++  echo "Shared installer staging and receipt preserved; use --system to remove them."
++fi
++if (( dry )); then echo "Dry run: no changes made."; exit 0; fi
++if (( ! yes )); then
++  read -r -p "Continue? [y/N] " answer
++  [[ "$answer" == y || "$answer" == Y ]] || exit 0
++fi
++# Obtain administrator authorization before making changes if needed.
++if (( system )); then /usr/bin/sudo -v; fi
++# Remove the bundle first to prevent relaunch from its installed location.
++# Stop frontend before backend, allowing stdin EOF to save learning.
++ /bin/rm -rf -- "$app"
++/usr/bin/pkill -TERM -u "$UID" -x KarukanIME || true
++for ((i=0;i<30;i++)); do
++  /usr/bin/pgrep -u "$UID" -x karukan-imserver >/dev/null || break
++  sleep 0.2
++done
++/usr/bin/pkill -TERM -u "$UID" -x karukan-imserver || true
++sleep 1
++if /usr/bin/pgrep -u "$UID" -x karukan-imserver >/dev/null || /usr/bin/pgrep -u "$UID" -x KarukanIME >/dev/null; then
++  echo "Karukan is still running. Log out, log in, and run this script again."
++  exit 1
++fi
++if (( full )); then /bin/rm -rf -- "$data" "$legacy_user_dicts"; fi
++if (( system )); then
++  /usr/bin/sudo /bin/rm -rf -- "$stage"
++  for receipt in "${receipts[@]}"; do
++    if /usr/sbin/pkgutil --pkg-info "$receipt" >/dev/null 2>&1; then
++      /usr/bin/sudo /usr/sbin/pkgutil --forget "$receipt"
++    fi
++  done
++fi
++echo "Done. Remove Karukan from System Settings > Keyboard > Text Input > Edit, if still listed."
++echo "Log out and log back in to refresh the input source list."
