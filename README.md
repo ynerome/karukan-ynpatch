@@ -12,7 +12,8 @@ Hitoshi Togasaki様が開発されている[日本語IM「Karukan」](https://gi
 - Linux (動作確認はしていません。)
 
 ### コンパイル環境
-[本家Karukan](https://github.com/togatoga/karukan)からcloneやダウンロードした後、karukan-main ディレクトリで、パッチを当ててからコンパイルしてください。
+[本家Karukan](https://github.com/togatoga/karukan)からcloneやダウンロードした後、
+karukan-main ディレクトリでパッチを当ててからコンパイルしてください。
 
 ## ynpatch-v16独自の特徴
 ここからは、これまでの試行錯誤とパッチ適用によって加えられた、カスタム版の主な特徴です。
