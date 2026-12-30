@@ -1,7 +1,7 @@
 # karukan-ynpatch
 
 ## はじめに
-Hitoshi Togasaki様が開発されている日本語IM「Karukan」は、とても素晴らしい日本語入力環境です。 使っているうちに「個人的にこういう機能があったらもっと嬉しいな」と思い、ChatGPTとやり取りしながら少しずつ機能を追加してもらいました。
+Hitoshi Togasaki様が開発されている[日本語IM「Karukan」](https://github.com/togatoga/karukan)は、とても素晴らしい日本語入力環境です。 使っているうちに「個人的にこういう機能があったらもっと嬉しいな」と思い、ChatGPTとやり取りしながら少しずつ機能を追加してもらいました。
 
 ただ、あれこれいじりすぎてエンバグしたり修正したりを繰り返した結果、気づけば細かいバージョンがどんどん上がって ynpatch-v16 になってしまいました。あくまで私家改造版のため無保証、なにもかも自己責任で作成中です。
 
@@ -29,4 +29,10 @@ Hitoshi Togasaki様が開発されている日本語IM「Karukan」は、とて�
 
 を抑制する設定を追加しました。
 
-comfig.toml にて設定が可能です。
+config.toml にて設定が可能です。
+
+### macOSでの設定ファイル、辞書ファイルのディレクトリ
+`~/Library/Application Support/com.karukan.karukan-im/`
+`~/Library/Application Support/com.karukan.karukan-im/dicts/`
+
+
